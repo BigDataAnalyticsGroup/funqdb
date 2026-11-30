@@ -58,9 +58,10 @@ class DatasetDefinition:
     def open(self) -> Dataset:
         """A new dataset with its own copy of `primary_keys`; a `LoadedDataset` when
         `has_data`, whose FDM rows are read out of the connection, so both sides
-        hold the same data. Raises `ValueError` for a foreign key without a target
-        row or a reference that `build_dbf` rejects, checked against the columns
-        DuckDB declares; the connection is closed then."""
+        hold the same data, and whose connection then reaches no file or URL.
+        Raises `ValueError` for a foreign key without a target row or a reference
+        that `build_dbf` rejects, checked against the columns DuckDB declares; the
+        connection is closed then."""
         references = _copy_references(self.references)
         primary_keys = dict(self.primary_keys)
         if self.build_connection is None:
@@ -71,6 +72,7 @@ class DatasetDefinition:
             rows = read_rows(connection, primary_keys)
             columns = read_sql_schema(connection, primary_keys)
             dbf = build_dbf(self.name, rows, references, primary_keys, columns)
+            _block_external_access(connection)
         except Exception:
             connection.close()
             raise
@@ -137,7 +139,8 @@ class LoadedDataset(Dataset):
     def execute_sql(self, sql: str) -> QueryResult:
         """The rows of the last statement of `sql` when DuckDB types it a SELECT,
         else an empty result `from_statement`. Raises `DatasetClosed` after
-        `close`."""
+        `close`, and DuckDB's `PermissionException` for SQL that reads or writes a
+        file or URL."""
         self._check_open()
         result = QueryResult((), (), from_statement=True)
         for statement in self._connection.extract_statements(sql):
@@ -331,6 +334,16 @@ def _check_targets_exist(table: str, column: str, relation: RF, target: RF) -> N
 def _mapped(row: dict[str, Any]) -> dict[str, Any]:
     """`row` without its NULL columns: the FDM has no NULL."""
     return {column: value for column, value in row.items() if value is not None}
+
+
+def _block_external_access(connection: duckdb.DuckDBPyConnection) -> None:
+    """Stop `connection` from reading or writing files and URLs, for good, including
+    DuckDB's temp folder; the connection can no longer spill to disk."""
+    # first, while DuckDB still allows it: it keeps its temp folder reachable even
+    # when file access is off
+    connection.execute("SET temp_directory = ''")
+    # SQL can name a file as a table, e.g. FROM "secret.csv"; the data is loaded by now
+    connection.execute("SET enable_external_access = false")
 
 
 def _copy_references(references: References) -> References:

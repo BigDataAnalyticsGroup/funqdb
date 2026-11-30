@@ -22,6 +22,7 @@
 
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -178,6 +179,87 @@ def test_LoadedDataset_execute_sql_invalid_sql_raises_duckdb_error(dataset):
 
     with pytest.raises(duckdb.ParserException):  # DuckDB's own error
         dataset.execute_sql("SELEC 1")  # a typo
+
+
+def test_LoadedDataset_execute_sql_reads_no_file(
+    dataset: LoadedDataset, tmp_path: Path
+) -> None:
+    """DuckDB reads a table name that ends in `.csv` as a file; `open` blocks that."""
+    secret = tmp_path / "secret.csv"  # a local file that SQL names as a table
+    secret.write_text("id,label\n1,SECRET\n")  # its content must not leak
+    path = secret.as_posix()  # DuckDB takes forward slashes
+
+    with pytest.raises(duckdb.PermissionException):  # file access is off
+        dataset.execute_sql(f'SELECT * FROM "{path}"')  # raises
+    assert dataset.execute_sql("SELECT g.id FROM genre AS g").rows  # tables still read
+
+
+def test_LoadedDataset_execute_sql_reads_no_file_in_the_temp_folder(
+    genre: DatasetDefinition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DuckDB keeps its temp folder `.tmp` reachable after file access is off;
+    `open` closes that too."""
+    monkeypatch.chdir(tmp_path)  # DuckDB's temp folder is `.tmp` in the working dir
+    temp_folder = tmp_path / ".tmp"  # the folder DuckDB would leave reachable
+    temp_folder.mkdir()  # the leak needs the folder to exist
+    (temp_folder / "secret.csv").write_text("id,label\n1,SECRET\n")  # must not leak
+    dataset = genre.open()  # not the `dataset` fixture: it opens before the chdir
+
+    try:  # the dataset is closed even when an assert fails
+        with pytest.raises(duckdb.PermissionException):  # no read in `.tmp`
+            dataset.execute_sql('SELECT * FROM ".tmp/secret.csv"')  # raises
+        with pytest.raises(duckdb.PermissionException):  # no write in `.tmp`
+            dataset.execute_sql("COPY genre TO '.tmp/leak.csv'")  # raises
+        query = "SELECT current_setting('allowed_directories') AS folders"  # DuckDB's
+        folders = dataset.execute_sql(query)  # list of the folders SQL may still reach
+        assert folders.rows == (([],),)  # none, not even the temp folder
+        assert not (temp_folder / "leak.csv").exists()  # the COPY wrote nothing
+    finally:  # runs whether the asserts hold or not
+        dataset.close()  # the test owns this dataset
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "SET enable_external_access = true",
+        "RESET enable_external_access",
+        "SET allowed_paths = ['{path}']",
+        "SET allowed_directories = ['{folder}']",
+    ],
+    ids=["SET", "RESET", "allowed_paths", "allowed_directories"],
+)
+def test_LoadedDataset_execute_sql_cannot_enable_file_access(
+    dataset: LoadedDataset, tmp_path: Path, template: str
+) -> None:
+    """SQL cannot undo the file-access block of `open`."""
+    secret = tmp_path / "secret.csv"  # a file that the reopened access would read
+    secret.write_text("id\n1\n")  # any content: the read must fail before it
+    path = secret.as_posix()  # DuckDB takes forward slashes
+    folder = tmp_path.as_posix()  # the folder that holds the file
+    sql = template.format(path=path, folder=folder)  # names the real file or folder
+
+    with pytest.raises(duckdb.InvalidInputException):  # DuckDB refuses the change
+        dataset.execute_sql(sql)  # would open file access again
+    with pytest.raises(duckdb.PermissionException):  # the block still holds
+        dataset.execute_sql(f'SELECT * FROM "{path}"')  # the file stays unread
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["SET temp_directory = '{folder}'", "RESET temp_directory"],
+    ids=["SET", "RESET"],
+)
+def test_LoadedDataset_execute_sql_cannot_bring_the_temp_folder_back(
+    dataset: LoadedDataset, tmp_path: Path, template: str
+) -> None:
+    """SQL cannot give the connection a temp folder again; DuckDB would keep that
+    folder reachable."""
+    sql = template.format(folder=tmp_path.as_posix())  # names a real folder
+
+    with pytest.raises(duckdb.PermissionException):  # DuckDB refuses the change
+        dataset.execute_sql(sql)  # would make a folder reachable again
+    query = "SELECT current_setting('temp_directory') AS folder"  # the temp folder
+    assert dataset.execute_sql(query).rows == (("",),)  # is still none
 
 
 @pytest.mark.parametrize(
