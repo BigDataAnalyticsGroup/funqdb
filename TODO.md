@@ -103,6 +103,10 @@
 
 ## Low prio
 
+- [ ] `check_matches` without `ordered` compares each row with every remaining row of the other result, so twice
+  the rows take about four times as long: 5000 rows in another order take about 9 s. A lookup table does not
+  work directly, as lists and dicts cannot be its keys and floats match with a tolerance
+  (`benchmarks/datasets/query_result.py`, `_check_same_multiset`).
 - [ ] provide operators working on a DB/store, i.e. by pushing down selections and projections, BSc-Thesis?
 - [ ] allow pipelines to switch between in-memory and DB-backed AEs
 - [ ] unpickling untrusted data is not secure and may lead to code execution vulnerabilities, so this must be done with

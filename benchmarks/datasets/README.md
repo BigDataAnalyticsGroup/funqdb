@@ -78,8 +78,23 @@ Both raise `DatasetClosed` after `close`.
 `open()` raises `ValueError` for a foreign key without a target row, for a reference from or to a table
 without a primary key, or for a reference on a column its table does not have, and closes its connection.
 `execute_fql` raises `NotExecuted` for an operator that was not called.
-`check_matches` compares values with Python's `==`:
-`1`, `1.0` and `True` are equal, but `Decimal("0.1")` and the float `0.1` are not.
+`check_matches` matches two values when they are equal and of the same type, also inside a tuple, list or dict,
+and in dict keys and set items: `1`, `1.0` and `True` do not match, nor do `Decimal("0.1")` and the float `0.1`.
+An `int` and a `Decimal` are both exact numbers and match by value: `1` matches `Decimal("1.00")`.
+Where the SQL result holds a float, an `int` or a finite `Decimal` of the FQL result is read as a float
+(as infinity when it is too large for a float):
+`AVG` over a DECIMAL column gives `2.0` in DuckDB and matches `Decimal("2.00")` in FQL.
+The reverse is not true: an `int` or a `Decimal` in the SQL result never matches a float.
+Two floats match up to a relative difference of 1e-9, because DuckDB rounds a DOUBLE at each step,
+or up to an absolute 1e-12, because a sum that cancels to about 0 keeps only rounding noise.
+The noise grows with the terms, so the absolute 1e-12 fits only terms of about 1 or less:
+for terms of about 1e5, DuckDB's `SUM` can give `-1.8e-9` where FQL gives `0.0`, which is a mismatch.
+Two floats that differ by at most 1e-12 match, even `1e-13` and `9e-13`; `-9e-13` and `9e-13` do not.
+A row takes the first row that matches it. Near the tolerance, this can report a mismatch
+although another pairing of the rows would match.
+NaN matches NaN of the same type.
+Dict keys and set items match only as Python compares them (the same object, or `==`):
+no float tolerance, and a NaN key or item matches no other NaN.
 A statement without rows (DDL, DML, or FQL that is not one expression) returns an empty `QueryResult`
 with `from_statement` set. `check_matches` refuses it: it has no result to compare.
 A single column aligns by position only with the unnamed column of an FQL scalar; otherwise columns align by name.

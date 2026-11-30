@@ -22,10 +22,18 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+import math
+from decimal import Decimal
+from typing import Any, Collection, Iterable
 
 from fdm.attribute_functions import RF, TF, DictionaryAttributeFunction
 from fql.operators.APIs import Operator
+
+# DuckDB rounds a DOUBLE at each step, FQL once at the end: the last digits can differ
+_FLOAT_TOLERANCE = 1e-9
+# a sum that cancels to about 0 keeps only rounding noise, which no relative tolerance accepts;
+# the noise grows with the terms, so this fits only terms of about 1 or less
+_FLOAT_NEAR_ZERO = 1e-12
 
 
 class FQLExecutionFailed(Exception):
@@ -60,9 +68,13 @@ class ResultMismatch(AssertionError):
 
 
 class QueryResult:
-    """Rows under named columns; values compare with Python's `==`. A result
-    `from_statement` is the empty result of a statement that gives no rows (DDL,
-    DML, or FQL that is not one expression): it has nothing to compare."""
+    """Rows under named columns; two values match when they are equal and of the
+    same type, also inside a tuple, list, dict or set, but an int and a Decimal match
+    by value alone, floats up to a relative 1e-9 or an absolute 1e-12, and NaN matches
+    NaN. Dict keys and set items match only as Python compares them (the same object,
+    or `==`): no float tolerance, no NaN rule. A result `from_statement` is the empty
+    result of a statement that gives no rows (DDL, DML, or FQL that is not one
+    expression): it has nothing to compare."""
 
     def __init__(
         self,
@@ -103,7 +115,8 @@ class QueryResult:
         unless `ordered`. Two empty results match. Otherwise `other` is put in the
         column order of these rows, as `other.in_column_order_of(self)` does: a column
         `other` lacks reads as `None` (SQL's NULL), and a column these rows lack is a
-        mismatch. A result `from_statement`, on either side, never matches."""
+        mismatch. A result `from_statement`, on either side, never matches. Where these
+        rows hold a float, an int or a finite Decimal of `other` is read as a float."""
         if self.from_statement or other.from_statement:
             raise ResultMismatch("a statement without rows has no result to compare")
         if not self.rows and not other.rows:
@@ -164,8 +177,12 @@ def describe_error(exc: Exception) -> str:
 
 def _check_same_order(rows: tuple[tuple, ...], other_rows: tuple[tuple, ...]) -> None:
     """Raise `ResultMismatch` unless both row sequences match in order."""
-    if rows != other_rows:
+    if len(rows) != len(other_rows):
         raise ResultMismatch("the rows differ, or their order does")
+
+    for row, other_row in zip(rows, other_rows):
+        if not _values_match(row, other_row):
+            raise ResultMismatch("the rows differ, or their order does")
 
 
 def _check_same_multiset(
@@ -174,13 +191,91 @@ def _check_same_multiset(
     """Raise `ResultMismatch` unless both row sequences match in any order."""
     unmatched = list(other_rows)
     for row in rows:
-        if row not in unmatched:
+        # greedy: a row takes the first match, which a float tolerance could make the wrong one
+        position = _position_of_match(row, unmatched)
+        if position is None:
             raise ResultMismatch("the rows differ")
 
-        unmatched.remove(row)
+        del unmatched[position]
 
     if unmatched:
         raise ResultMismatch("the rows differ")
+
+
+def _position_of_match(row: tuple, candidates: list[tuple]) -> int | None:
+    """The position of the first of `candidates` that matches `row`; ``None`` if none does."""
+    for position, candidate in enumerate(candidates):
+        if _values_match(row, candidate):
+            return position
+    return None
+
+
+def _values_match(value: Any, other: Any) -> bool:
+    """Whether `value` and `other` match: of one kind and equal, inside a tuple,
+    list, dict or set too; floats up to `_FLOAT_TOLERANCE` or `_FLOAT_NEAR_ZERO`, a
+    float `value` reads an exact `other` as a float, and NaN matches NaN; dict keys
+    and set items match only as Python compares them (see `_members_match`)."""
+    # in a DOUBLE column, FQL's exact arithmetic can give an int or a Decimal
+    if isinstance(value, float) and _is_finite_exact(other):
+        other = _as_float(other)
+    if _kind_of(value) is not _kind_of(other):
+        return False
+    if isinstance(value, (tuple, list)):
+        pairs = zip(value, other)
+        return len(value) == len(other) and all(
+            _values_match(item, other_item) for item, other_item in pairs
+        )
+    if isinstance(value, dict):
+        return _members_match(value.keys(), other.keys()) and all(
+            _values_match(value[key], other[key]) for key in value
+        )
+    if isinstance(value, (set, frozenset)):
+        return _members_match(value, other)
+    if _is_nan(value) or _is_nan(other):
+        return _is_nan(value) and _is_nan(other)
+    if isinstance(value, float):
+        return math.isclose(
+            value, other, rel_tol=_FLOAT_TOLERANCE, abs_tol=_FLOAT_NEAR_ZERO
+        )
+    return value == other
+
+
+def _members_match(members: Collection, other_members: Collection) -> bool:
+    """Whether two sets, or the keys of two dicts, hold equal members of matching kinds."""
+    if members != other_members:
+        return False
+
+    other_by_member = {member: member for member in other_members}
+    return all(_values_match(member, other_by_member[member]) for member in members)
+
+
+def _is_finite_exact(value: Any) -> bool:
+    """Whether `value` is an int (not a bool) or a finite Decimal."""
+    if type(value) is int:
+        return True
+    return isinstance(value, Decimal) and value.is_finite()
+
+
+def _as_float(number: int | Decimal) -> float:
+    """The float nearest to `number`; an infinity beyond the float range."""
+    # float() raises OverflowError for an int beyond the float range, but not for a Decimal
+    exact = Decimal(number)
+    return float(exact)
+
+
+def _kind_of(value: Any) -> type:
+    """The type of `value`, which an int shares with a Decimal."""
+    # ISO SQL calls both exact numerics: an engine can give an integral value as either
+    if type(value) is int:
+        return Decimal
+    return type(value)
+
+
+def _is_nan(value: Any) -> bool:
+    """Whether `value` is a float or Decimal NaN."""
+    if isinstance(value, float):
+        return math.isnan(value)
+    return isinstance(value, Decimal) and value.is_nan()
 
 
 def _tuples_of(value: Any) -> list[TF]:
