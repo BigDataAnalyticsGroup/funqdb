@@ -20,6 +20,11 @@
   sees one numeric family), e.g. `CASE WHEN t.ok THEN t.price ELSE t.ratio END > 0.1`. Python then holds a Decimal
   on some rows and a float on others: a comparison with a float literal is exact for the Decimal rows (as for the
   kept `t.price > t.ratio`), and `SUM` over it raises `TypeError`. Decide whether to reject it.
+- [ ] transpiler, pipeline: `_STAGE_FAILURES` (`benchmarks/tools/pipeline/run.py`) catches every `ValueError` as an
+  expected stage failure, because the parser and the renderer refuse invalid SQL with a plain `ValueError`. So a
+  programming error in either that raises a `ValueError` is recorded like refused SQL instead of reaching the
+  caller. Let the parser (`benchmarks/tools/parse/`) and the renderer (`benchmarks/tools/render/`) raise their own
+  exception type for refused SQL, and catch only that.
 - [ ] transpiler, NULL guards: `_operand_columns` (`benchmarks/tools/ir/expressions.py`) steps through OR/AND into
   bare boolean columns, so `WHERE (t.a OR t.b) IS TRUE` renders `('a' in tf) and ('b' in tf) and ...`. For
   `a = TRUE`, `b = NULL` SQL keeps the row and FQL drops it. Stop at OR/AND as at a nested comparison, and check

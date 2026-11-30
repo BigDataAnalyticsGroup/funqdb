@@ -1,6 +1,6 @@
 # Benchmark Tools
 
-This directory holds the SQL transpiler (`ir/`, `parse/`, `render/`, `sql/`, `limitations.py`)
+This directory holds the SQL transpiler (`ir/`, `parse/`, `render/`, `sql/`, `pipeline/`, `limitations.py`)
 and the code that writes reports (`report/`, `shared/`).
 See [report/README.md](report/README.md) for the reports. This file describes the transpiler.
 
@@ -9,15 +9,19 @@ See [report/README.md](report/README.md) for the reports. This file describes th
 The transpiler changes SQL into FQL. It shows which SQL FQL can already express.
 It is not an SQL interface for funqDB.
 
-So far, the transpiler consists of the stages from SQL to FQL: SQL goes in, and FQL text comes out.
-The pipeline, which will call the stages below in order and run both sides, is planned.
-Until then, only tests call the stages together.
+`pipeline/run.py` calls the stages below in order. On a dataset with data, it also runs the FQL and the SQL,
+and compares their rows (see [The pipeline](#the-pipeline)).
 
 
 ### Files
 
 | Path                              | Purpose                                                                         |
 |-----------------------------------|---------------------------------------------------------------------------------|
+| `pipeline/run.py`                 | `run_script`, `run_live_script`: run a script through all stages.               |
+| `pipeline/stages.py`              | `Stage`: the stages in order.                                                   |
+| `pipeline/results.py`             | `StatementResult`, `ScriptResult`: the status and the output of each stage.     |
+| `pipeline/row_order.py`           | `RowOrder`: the ORDER BY keys as result positions, to check the row order.      |
+| `pipeline/script_schema.py`       | `ScriptSchema`: the schema of a script, with the keys that its DDL changed.     |
 | `limitations.py`                  | `Limitation`, the catalogue, and `UnsupportedSql`, the error that names one.    |
 | `Limitations.md`                  | Each limitation and why it exists; a test compares it with `limitations.py`.    |
 | `sql/optimization.py`             | `OPTIMIZER_RULES`: sqlglot's rules, adapted, with `factor_common_conjuncts`.    |
@@ -55,6 +59,8 @@ Until then, only tests call the stages together.
 | SQL Optimization | `sql/optimization.py`, `parse/type_checks.py` | A normalized AST.                              |
 | IR Parsing       | `parse/`                                      | A `Statement` from `ir/`.                      |
 | Rendering        | `render/`                                     | FQL text.                                      |
+| FQL Execution    | `pipeline/run.py`, `benchmarks.datasets`      | The FQL rows. Only with data.                  |
+| Result Match     | `pipeline/run.py`, `pipeline/row_order.py`    | The FQL rows compared with DuckDB's.           |
 
 1. **SQL Parsing.** sqlglot reads the text in its default dialect (`SQL_READ_DIALECT`).
 2. **Baseline check.** The baseline is ISO SQL-92, plus what the JOB and TPC-H queries use,
@@ -87,6 +93,52 @@ Until then, only tests call the stages together.
      a lambda where not.
    - LIKE with `_`, or with `%` inside the pattern, becomes `re.fullmatch` with `(?s)`, so that `%` and `_` also
      match a line break.
+
+### The pipeline
+
+`run_script` runs a script statement by statement.
+It stops at the first failing statement, as an SQL client does.
+For each statement, a `StatementResult` holds a status per `Stage` and the output of each stage.
+A stage failure is caught and recorded at its stage: an `UnsupportedSql`, an sqlglot error, a `ValueError` for SQL
+that the parser refuses, a failed FQL run, a result that is not rows, a mismatch, or reference SQL that DuckDB refuses.
+Any other exception, such as a programming error or `DatasetClosed`, reaches the caller.
+The result names the `Limitation` of an `UnsupportedSql`, and `REFERENCE_NOT_ROW_COMPARABLE` for a reference
+in the FQL result.
+A `ScriptResult` holds the script as given and its statements. It derives the rest from them:
+each output is joined in script order, and each status is the weakest of the statements that failed or measured it
+(`False`, then `None`, then `True`).
+A statement that failed before EXECUTE or MATCH makes that stage `None`; an earlier stage it did not reach is `False`.
+Without statements, every stage after PARSE_SQL is `None`.
+
+- **Execution and match.** Only a `LoadedDataset` has data.
+  On another dataset, or with `render_only`, these two stages stay `None`.
+  The reference is the input SQL, not the optimized one, run in DuckDB. sqlglot writes it again for DuckDB, with
+  every name quoted, and spells out what DuckDB reads differently, such as `NULLS FIRST` after an ORDER BY key.
+  Its result columns get, by position, the names of the query's outputs in the IR, which FQL uses too.
+  After `open()`, DuckDB reaches no file or URL, so a file named as a table in a subquery that the optimizer
+  dropped cannot be read.
+  FQL rows are compared in the column order of the SQL result, as a multiset (see `check_matches`).
+- **ORDER BY.** The rows are compared as a multiset. Then each side must be sorted by the ORDER BY keys,
+  as far as the keys are output columns: a key that is not selected, and every key after it, is not checked.
+  So tied rows can come in any order. A float NaN sorts above every other float, as in DuckDB.
+  With LIMIT, the two sides can keep other rows when rows tie at the cut. If the rows differ, DuckDB runs the query
+  again without LIMIT and OFFSET. If these rows tie across the start or the end of the kept rows, the ORDER BY keys
+  of both sides must still match in order, and each FQL row must match a row of its own among them;
+  then MATCH stays `None`, and `not_compared` says why. FQL columns that do not align with DuckDB's, or any other
+  difference, are a mismatch.
+  Only the selected keys decide a tie. Rows that tie on them may still differ on a key that is not selected; the
+  rows do not show it, so the check cannot tell them apart and counts them as tied.
+- **Floats.** DuckDB gives AVG and a DECIMAL division as DOUBLE, but ISO SQL and FQL keep an exact `Decimal`.
+  Where DuckDB has a `float`, `check_matches` reads an FQL `int` or `Decimal` as a `float`, and it compares floats
+  up to a relative 1e-9, because DuckDB rounds at each step. The FQL rows are shown as FQL gives them.
+- **MATCH of a write.** A write gives no rows, so its MATCH stays `None` when both sides ran it.
+  A query later in the same script compares its effect. A passed write does not weaken the script's MATCH.
+- **DDL.** `ScriptSchema` gives each statement the keys after the DDL before it. The dataset keeps its own keys.
+  The columns are the dataset's: without execution, a later statement does not see the columns of a created table,
+  and still sees those of a dropped one.
+- **Writes.** A statement `mutates` when it was executed and is a write, or its FQL adds a computed attribute,
+  which changes the stored tuples. `run_live_script` discards the dataset after a script that mutates or raised,
+  so that the next run reads the original data.
 
 ### Write statements
 
