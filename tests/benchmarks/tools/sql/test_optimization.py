@@ -125,8 +125,8 @@ def test_factor_common_conjuncts_matches_float_arithmetic_that_simplify_folds():
 
 
 def test_factor_common_conjuncts_does_not_match_a_qualified_and_an_unqualified_column():
-    """A known gap (TODO.md): factoring runs before `qualify`, so `t.a` is not `a`."""
-    assert (  # pins the gap: once closed, t.a = 1 lifts and this test must change
+    """Columns compare as written; in `OPTIMIZER_RULES`, `qualify` runs first."""
+    assert (  # alone, the rule does not know that a is t.a
         factored_where("(t.a = 1 AND x) OR (a = 1 AND y)")
         == "(t.a = 1 AND x) OR (a = 1 AND y)"
     )
@@ -285,6 +285,70 @@ def test_optimizer_rules_keep_a_star_of_a_table_without_columns():
     )  # raises "requires star-free selections" from 30.21 on
 
     assert optimized.find(exp.Star) is not None  # the star stays unexpanded
+
+
+@pytest.mark.parametrize(
+    "first_equality",
+    [
+        "p.pk = l.lk",  # written as the other branches write it
+        "pk = lk",  # unqualified: matches only after `qualify`
+        "P.pk = L.lk",  # other case: matches only after `qualify`
+    ],
+)
+def test_optimizer_rules_lift_a_join_equality_out_of_an_or_too_large_for_cnf(
+    first_equality: str,
+) -> None:
+    """As in TPC-H Q19: `normalize` leaves this OR alone, so only
+    `factor_common_conjuncts` makes the join equality a conjunct, also when
+    one branch spells it otherwise."""
+    branches = [
+        f"({equality} AND p.brand = '{brand}' AND l.qty >= {low} AND l.qty <= {low + 10} "
+        f"AND p.size BETWEEN 1 AND {size} AND l.mode IN ('air', 'reg air'))"
+        for equality, brand, low, size in (
+            (first_equality, "a", 1, 5),
+            ("p.pk = l.lk", "b", 10, 10),
+            ("p.pk = l.lk", "c", 20, 15),
+        )
+    ]  # three branches that share the equality and the IN, and differ elsewhere
+    where = " OR ".join(branches)  # the OR of TPC-H Q19's shape
+    ast = sqlglot.parse_one(f"SELECT l.qty FROM l, p WHERE {where}")  # as written
+    columns = {
+        "p": {"pk": "INT", "brand": "TEXT", "size": "INT"},
+        "l": {"lk": "INT", "qty": "INT", "mode": "TEXT"},
+    }  # typed, so the type checks pass; distinct key names, so `pk = lk` resolves
+
+    optimized = optimize(
+        ast, schema=columns, dialect=OPTIMIZER_DIALECT, rules=OPTIMIZER_RULES
+    )  # as the pipeline optimizes a query
+    equalities = [
+        eq for eq in optimized.find_all(exp.EQ) if isinstance(eq.expression, exp.Column)
+    ]  # the comparisons of two columns: only the join equality
+
+    assert len(equalities) == 1  # lifted once out of the three branches
+    assert equalities[0].find_ancestor(exp.Or) is None  # a conjunct, outside every OR
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "t.title = 5",  # ill-typed as written
+        "(t.qty > 1 AND t.title = 5) OR t.qty > 1",  # in a branch that factoring absorbs
+        # a sub-day shift that factoring would drop as a later spelling of the CAST
+        "(t.d >= CAST('2020-01-01 01:00:00' AS DATE) AND t.qty > 1) "
+        "OR (DATE '2020-01-01' + INTERVAL '1' HOUR <= t.d AND t.qty < 0)",
+    ],
+)
+def test_optimizer_rules_check_types_before_factoring(where: str) -> None:
+    """The type checks see every branch as written, also one that factoring drops."""
+    columns = {
+        "t": {"id": "INT", "qty": "INT", "title": "TEXT", "d": "DATE"}
+    }  # TEXT title, DATE d
+    ast = sqlglot.parse_one(f"SELECT t.id FROM t WHERE {where}")  # as written
+
+    with pytest.raises(UnsupportedSql):  # TEXT against INT, or a sub-day shift
+        optimize(
+            ast, schema=columns, dialect=OPTIMIZER_DIALECT, rules=OPTIMIZER_RULES
+        )  # the pipeline's rules, in order
 
 
 def test_quoted_schema_keeps_the_quotes_of_a_column_name():

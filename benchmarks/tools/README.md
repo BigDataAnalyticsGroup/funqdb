@@ -20,7 +20,7 @@ Until then, only tests call the stages together.
 |-----------------------------------|---------------------------------------------------------------------------------|
 | `limitations.py`                  | `Limitation`, the catalogue, and `UnsupportedSql`, the error that names one.    |
 | `Limitations.md`                  | Each limitation and why it exists; a test compares it with `limitations.py`.    |
-| `sql/optimization.py`             | `factor_common_conjuncts`, and `OPTIMIZER_RULES`: sqlglot's rules, adapted.     |
+| `sql/optimization.py`             | `OPTIMIZER_RULES`: sqlglot's rules, adapted, with `factor_common_conjuncts`.    |
 | `parse/sql_baseline.py`           | `reject_non_baseline_sql`: an allow-list of the SQL the transpiler looks at.    |
 | `parse/type_checks.py`            | `reject_ill_typed_sql`: rejects typed SQL that FQL would read otherwise.        |
 | `parse/statement_parser.py`       | `parse_statement`: the current entry point; returns a `Statement`.              |
@@ -61,13 +61,15 @@ Until then, only tests call the stages together.
    plus OFFSET and BOOLEAN. All JOB queries and all TPC-H queries but Q13 pass.
    The check also rejects a name with a schema and an alias with a column list (as in Q13),
    because the later stages would ignore them.
-3. **SQL Optimization.** `factor_common_conjuncts` moves conjuncts out of an OR,
-   then sqlglot's rules normalize the SELECT, in the DuckDB dialect, which resolves names case-insensitively.
+3. **SQL Optimization.** The rules of `OPTIMIZER_RULES` normalize the SELECT, in the DuckDB dialect,
+   which resolves names case-insensitively.
    After `qualify`, every column names its alias.
    The schema reaches sqlglot through `quoted_schema`, so that a name with quotes in it, such as `"quoted"`, keeps them.
    The rule `ill_typed_sql_rule` then runs the type checks on the statement as written,
-   because later rules convert values. A spelling that `factor_common_conjuncts` drops is not checked (see TODO.md).
-   Other ill-typed SQL is not looked for. `OPTIMIZER_RULES` leaves out two of sqlglot's rules:
+   because later rules convert values. Other ill-typed SQL is not looked for.
+   Next, `factor_common_conjuncts` moves the conjuncts that all branches of an OR share out of the OR.
+   sqlglot's `normalize` does not do this when the CNF of the OR is too large, as in TPC-H Q19.
+   `OPTIMIZER_RULES` leaves out two of sqlglot's rules:
    - `unnest_subqueries` turns EXISTS and IN into a LEFT JOIN on a CTE, which do not translate.
      The IR holds the subquery instead.
    - `optimize_joins` raises a `Cycle error` when a subquery reuses an outer alias.

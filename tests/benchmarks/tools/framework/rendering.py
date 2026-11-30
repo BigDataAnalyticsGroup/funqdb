@@ -35,7 +35,6 @@ from benchmarks.tools.render.statement_renderer import StatementRenderer
 from benchmarks.tools.sql.optimization import (
     OPTIMIZER_DIALECT,
     OPTIMIZER_RULES,
-    factor_common_conjuncts,
     quoted_schema,
 )
 
@@ -77,10 +76,9 @@ def _statement_of(sql: str, schema: Schema) -> Statement:
     reject_non_baseline_sql(ast)  # SQL outside the baseline never reaches the parser
     # a write statement skips the optimizer, as `parse_statement` expects
     if isinstance(ast, exp.Select):
-        factored = factor_common_conjuncts(ast)  # common conjuncts moved out of an OR
         columns = quoted_schema(schema.columns)  # each name read as written
-        ast = optimize(  # qualified and typed, with the transpiler's rules
-            factored,
+        ast = optimize(  # factored, qualified and typed, with the transpiler's rules
+            ast,
             schema=columns,
             dialect=OPTIMIZER_DIALECT,
             rules=OPTIMIZER_RULES,

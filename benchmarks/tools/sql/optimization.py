@@ -19,7 +19,7 @@
 #
 
 """The rewrites of a statement before the parser reads it: sqlglot's optimizer with the
-type checks as an extra rule, and the factoring of shared conjuncts."""
+type checks and the factoring of shared conjuncts as extra rules."""
 
 from sqlglot import Expr, exp
 from sqlglot.dialects.dialect import DialectType
@@ -54,28 +54,11 @@ def ill_typed_sql_rule(expression: Expr, schema: Schema, dialect: DialectType) -
     return expression
 
 
-# the reference database DuckDB, whose dialect resolves names case-insensitively
-OPTIMIZER_DIALECT = "duckdb"
-# unnest_subqueries turns EXISTS and IN into joins that do not translate;
-# optimize_joins raises a Cycle error when a subquery reuses an outer alias
-_KEPT_RULES = tuple(
-    rule
-    for rule in optimizer.RULES
-    if rule not in (optimizer.unnest_subqueries, optimizer.optimize_joins)
-)
-_AFTER_QUALIFY = _KEPT_RULES.index(qualify) + 1
-OPTIMIZER_RULES = (
-    *_KEPT_RULES[:_AFTER_QUALIFY],
-    ill_typed_sql_rule,
-    *_KEPT_RULES[_AFTER_QUALIFY:],
-)
-
-
 def factor_common_conjuncts(ast: Expr) -> Expr:
     """`ast` with the conjuncts that every branch of a disjunction shares, by their SQL
     text after `simplify`, lifted out as the first branch writes them. Columns are
-    compared as written: `t.a` and an unqualified `a` do not match, as qualification
-    comes later (see TODO.md). `_simplified_sql` names what the matching risks."""
+    compared as written: `t.a` and an unqualified `a` match only after `qualify`.
+    `_simplified_sql` names what the matching risks."""
     factored = ast.copy()
     disjunctions = [
         node
@@ -128,11 +111,8 @@ def _simplified_sql(conjunct: Expr) -> str:
     Any two conjuncts that `simplify` writes alike match, e.g. also `x = 1 + 1` and
     `x = 2`. The match is only as sound as `simplify`, which does not know the types:
     it folds `x + 0.1 = 0.3` into `x = 0.2`, although for a DOUBLE `x` the two tests
-    differ, as 0.3 - 0.1 is not exactly 0.2 in floating point. The pipeline's optimizer,
-    which runs afterwards, makes that rewrite anyway. A later spelling that matches, in
-    the same or a later branch, is dropped before `ill_typed_sql_rule` sees it, though,
-    so it escapes the type checks, e.g. a sub-day INTERVAL shift that `simplify` folds
-    into a CAST (see TODO.md)."""
+    differ, as 0.3 - 0.1 is not exactly 0.2 in floating point. The pipeline's `simplify`
+    rule makes that rewrite anyway."""
     # simplify rewrites the tree it gets; the original keeps its spelling for lifting
     simplified = simplify(conjunct.copy())
     return simplified.sql()
@@ -142,3 +122,23 @@ def _shared_sql(branches: list[dict[str, Expr]]) -> list[str]:
     """The texts of the conjuncts every branch has, in the first branch's order."""
     first, *rest = branches
     return [text for text in first if all(text in branch for branch in rest)]
+
+
+# the reference database DuckDB, whose dialect resolves names case-insensitively
+OPTIMIZER_DIALECT = "duckdb"
+# unnest_subqueries turns EXISTS and IN into joins that do not translate;
+# optimize_joins raises a Cycle error when a subquery reuses an outer alias
+_KEPT_RULES = tuple(
+    rule
+    for rule in optimizer.RULES
+    if rule not in (optimizer.unnest_subqueries, optimizer.optimize_joins)
+)
+_AFTER_QUALIFY = _KEPT_RULES.index(qualify) + 1
+# factoring follows qualify, so that `t.a` matches `a`, and the type checks,
+# so that they see each branch as written, also one that factoring drops
+OPTIMIZER_RULES = (
+    *_KEPT_RULES[:_AFTER_QUALIFY],
+    ill_typed_sql_rule,
+    factor_common_conjuncts,
+    *_KEPT_RULES[_AFTER_QUALIFY:],
+)
