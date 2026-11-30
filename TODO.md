@@ -24,6 +24,12 @@
   bare boolean columns, so `WHERE (t.a OR t.b) IS TRUE` renders `('a' in tf) and ('b' in tf) and ...`. For
   `a = TRUE`, `b = NULL` SQL keeps the row and FQL drops it. Stop at OR/AND as at a nested comparison, and check
   that the reference tests of `Query._needed_reference_tests` (which rely on these guards) stay sound.
+- [ ] transpiler, optimizer: sqlglot's `pushdown_predicates` (in `OPTIMIZER_RULES`,
+  `benchmarks/tools/sql/optimization.py`) loses rows for an OR whose branch joins two tables.
+  `SELECT p.pk, l.lk FROM l, p WHERE p.size BETWEEN 1 AND 3 OR p.pk = l.lk` becomes
+  `... FROM l JOIN p ON p.size <= 3 AND p.size >= 1 WHERE l.lk = p.pk OR ...`: the join condition now drops the rows
+  that only the other branch keeps. With `l = {1, 7}` and `p = {(1, size 9), (3, size 2)}`, DuckDB returns 3 rows
+  before and 2 after. Drop the rule, or keep it from moving a branch of an OR.
 - [ ] subqueries — FQL's functional composition already subsumes SQL subqueries
   (uncorrelated = variable assignment, correlated = lambda closures, scalar =
   transforms). Needs a tutorial page demonstrating each SQL pattern in FQL.
