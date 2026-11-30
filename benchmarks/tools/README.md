@@ -75,10 +75,13 @@ and compares their rows (see [The pipeline](#the-pipeline)).
    because later rules convert values. Other ill-typed SQL is not looked for.
    Next, `factor_common_conjuncts` moves the conjuncts that all branches of an OR share out of the OR.
    sqlglot's `normalize` does not do this when the CNF of the OR is too large, as in TPC-H Q19.
-   `OPTIMIZER_RULES` leaves out two of sqlglot's rules:
+   `OPTIMIZER_RULES` leaves out three of sqlglot's rules:
    - `unnest_subqueries` turns EXISTS and IN into a LEFT JOIN on a CTE, which do not translate.
      The IR holds the subquery instead.
    - `optimize_joins` raises a `Cycle error` when a subquery reuses an outer alias.
+   - `pushdown_predicates` loses rows when one branch of an OR joins two tables:
+     of `p.size BETWEEN 1 AND 3 OR p.pk = l.lk` it keeps only `p.size BETWEEN 1 AND 3` as a filter on `p`.
+     The parser reads the conditions of ON and WHERE together, so it does not need the rule.
 4. **IR Parsing.** `parse_statement` reads the AST:
    - `parse_query` reads FROM, ON and WHERE, and builds the join tree (see below).
    - It then reads the remaining conditions, SELECT, GROUP BY, HAVING, DISTINCT, ORDER BY and LIMIT in this order.

@@ -127,11 +127,18 @@ def _shared_sql(branches: list[dict[str, Expr]]) -> list[str]:
 # the reference database DuckDB, whose dialect resolves names case-insensitively
 OPTIMIZER_DIALECT = "duckdb"
 # unnest_subqueries turns EXISTS and IN into joins that do not translate;
-# optimize_joins raises a Cycle error when a subquery reuses an outer alias
+# optimize_joins raises a Cycle error when a subquery reuses an outer alias;
+# pushdown_predicates loses the rows of an OR branch that joins two tables: of
+# `p.size BETWEEN 1 AND 3 OR p.pk = l.lk` it pushes only the first branch onto p
 _KEPT_RULES = tuple(
     rule
     for rule in optimizer.RULES
-    if rule not in (optimizer.unnest_subqueries, optimizer.optimize_joins)
+    if rule
+    not in (
+        optimizer.unnest_subqueries,
+        optimizer.optimize_joins,
+        optimizer.pushdown_predicates,
+    )
 )
 _AFTER_QUALIFY = _KEPT_RULES.index(qualify) + 1
 # factoring follows qualify, so that `t.a` matches `a`, and the type checks,

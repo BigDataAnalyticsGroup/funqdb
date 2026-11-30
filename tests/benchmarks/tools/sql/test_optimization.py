@@ -21,6 +21,9 @@
 """The rewrites before the parser: factoring shared conjuncts out of a disjunction,
 the type checks as an optimizer rule, and the optimizer rules the pipeline keeps."""
 
+from dataclasses import dataclass
+
+import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -43,6 +46,27 @@ def factored_where(predicate: str) -> str:
     ast = sqlglot.parse_one(f"SELECT 1 FROM t WHERE {predicate}")  # one WHERE clause
     factored = factor_common_conjuncts(ast)  # the member under test
     return factored.args["where"].this.sql()  # the predicate alone, as SQL text
+
+
+@dataclass(frozen=True, order=True)
+class PkLk:
+    """One result row of a query over the tables l and p: p's key and l's key."""
+
+    pk: int
+    lk: int
+
+
+def rows_from_l_and_p(sql: str) -> list[PkLk]:
+    """The rows DuckDB returns for `sql` (which selects `p.pk, l.lk`), sorted, from
+    the tables l(lk) = {1, 7} and p(pk, size) = {(1, 9), (3, 2)} in a fresh
+    in-memory database."""
+    with duckdb.connect() as connection:  # in memory, closed after use
+        connection.execute("CREATE TABLE l (lk INT)")  # one key column
+        connection.execute("INSERT INTO l VALUES (1), (7)")  # 1 matches p, 7 does not
+        connection.execute("CREATE TABLE p (pk INT, size INT)")  # a key and a size
+        connection.execute("INSERT INTO p VALUES (1, 9), (3, 2)")  # 2 in 1..3, 9 not
+        rows = connection.execute(sql).fetchall()  # each row as (pk, lk)
+    return sorted(PkLk(*row) for row in rows)  # sorted: SQL sets no order
 
 
 def test_factor_common_conjuncts_leaves_a_disjunction_without_a_shared_conjunct_alone():
@@ -196,7 +220,7 @@ def test_ill_typed_sql_rule_rejects_what_a_later_rule_would_coerce():
 
 
 def test_ill_typed_sql_rule_rejects_a_sub_day_shift_a_later_rule_would_fold():
-    """`pushdown_predicates` folds such an INTERVAL into a literal, so it must run first."""
+    """`simplify` folds such an INTERVAL into a literal, so the check must run first."""
     ast = sqlglot.parse_one(
         "SELECT t.id FROM t WHERE DATE '1995-03-01' + INTERVAL '1' HOUR < t.d"
     )  # a constant shift
@@ -326,6 +350,67 @@ def test_optimizer_rules_lift_a_join_equality_out_of_an_or_too_large_for_cnf(
 
     assert len(equalities) == 1  # lifted once out of the three branches
     assert equalities[0].find_ancestor(exp.Or) is None  # a conjunct, outside every OR
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(
+            "SELECT p.pk, l.lk FROM l, p "
+            "WHERE p.size BETWEEN 1 AND 3 OR p.pk = l.lk",
+            id="comma-join",
+        ),  # the OR in WHERE, over a comma join
+        pytest.param(
+            "SELECT p.pk, l.lk FROM l JOIN p "
+            "ON p.size BETWEEN 1 AND 3 OR p.pk = l.lk",
+            id="join-on",
+        ),  # the OR already in p's ON
+        pytest.param(
+            "SELECT p.pk, l.lk FROM l JOIN p ON TRUE "
+            "WHERE p.size BETWEEN 1 AND 3 OR p.pk = l.lk",
+            id="join-on-true",
+        ),  # the OR in WHERE, over an explicit JOIN
+        pytest.param(
+            "SELECT p.pk, l.lk FROM l CROSS JOIN p "
+            "WHERE p.size BETWEEN 1 AND 3 OR p.pk = l.lk",
+            id="cross-join",
+        ),  # the OR in WHERE, over a CROSS JOIN
+    ],
+)
+def test_optimizer_rules_keep_the_rows_of_an_or_branch_that_joins_two_tables(
+    sql: str,
+) -> None:
+    """The optimized query keeps every row that either branch of the OR keeps.
+
+      l: lk     p: pk  size
+         1          1     9
+         7          3     2
+
+      pair (pk, lk)   size in 1..3   pk = lk   kept
+      (1, 1)          no             yes       yes
+      (1, 7)          no             no        no
+      (3, 1)          yes            no        yes
+      (3, 7)          yes            no        yes
+
+    This failed while sqlglot's `pushdown_predicates` was in `OPTIMIZER_RULES`: the
+    OR ends up in p's join condition, and the rule then pushes only
+    `p.size BETWEEN 1 AND 3` down onto p as a filter, skipping the branch
+    `p.pk = l.lk` as it also names l. So p's row (1, 9) is gone before the join,
+    and the row (1, 1), which only that branch keeps, is lost: DuckDB returns
+    [(3, 1), (3, 7)] for the optimized SQL instead of [(1, 1), (3, 1), (3, 7)].
+    BETWEEN matters: sqlglot splits it into `<=` AND `>=`, and only such a
+    conjunction in a branch takes the faulty path."""
+    ast = sqlglot.parse_one(sql)  # as written
+    columns = {"l": {"lk": "INT"}, "p": {"pk": "INT", "size": "INT"}}  # typed
+    kept = [PkLk(1, 1), PkLk(3, 1), PkLk(3, 7)]  # the rows the table marks kept
+
+    optimized = optimize(
+        ast, schema=columns, dialect=OPTIMIZER_DIALECT, rules=OPTIMIZER_RULES
+    )  # as the pipeline optimizes a query
+    optimized_sql = optimized.sql(dialect=OPTIMIZER_DIALECT)  # as DuckDB reads it
+
+    assert rows_from_l_and_p(sql) == kept  # SQL's own answer matches the table
+    assert rows_from_l_and_p(optimized_sql) == kept  # fails if (1, 1) is lost
 
 
 @pytest.mark.parametrize(
