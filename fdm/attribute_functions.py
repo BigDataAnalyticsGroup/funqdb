@@ -20,6 +20,7 @@
 
 
 import inspect
+import keyword
 import pickle
 import random
 import warnings
@@ -75,6 +76,143 @@ class CompositeForeignObject:
     def __len__(self) -> int:
         """Get the number of subkeys in the CompositeForeignObject."""
         return len(self.foreign_objects)
+
+
+def projection_sources(
+    keys: tuple[Any, ...], aliases: dict[str, Any]
+) -> dict[Any, Any]:
+    """Map each name that ``project(*keys, **aliases)`` stores a value under to the key
+    or path it reads that value from. A key is stored under its last path segment, an
+    alias under its keyword. The rule needs no data, so callers can check a projection
+    before they run it.
+
+    @param keys: the positional keys or dot-separated paths of the projection.
+    @param aliases: name=key pairs; the value found at the key is stored under the name.
+    @return: the source key or path of each stored name, in the order given.
+    @raises ValueError: If there is no key, an alias name contains ``.`` or ``__``, or two
+        different keys would be stored under the same name.
+    """
+    if len(keys) < 1 and len(aliases) < 1:
+        raise ValueError("At least one key must be provided for projection.")
+
+    for name in aliases:
+        _check_alias_name(name)
+
+    # every key of the call under each name; a collision message needs all of them
+    keys_by_name: dict[Any, list[Any]] = {}
+    for key in keys:
+        keys_by_name.setdefault(_last_segment(key), []).append(key)
+    for name, key in aliases.items():
+        keys_by_name.setdefault(name, []).append(key)
+
+    sources: dict[Any, Any] = {}
+    for name, named_keys in keys_by_name.items():
+        different: list[Any] = [k for k in dict.fromkeys(named_keys)]
+        if len(different) > 1:
+            raise ValueError(
+                _collision_message(name, different[0], different[1], keys_by_name)
+            )
+        sources[name] = different[0]
+    return sources
+
+
+def is_projection_path(key: Any) -> bool:
+    """Tell whether ``project`` reads ``key`` as a dot-separated path; only text can be one.
+
+    @param key: a positional key or the value of an alias.
+    @return: True for text that contains a ``.``, False otherwise.
+    """
+    return isinstance(key, str) and "." in key
+
+
+def _last_segment(key: Any) -> Any:
+    """Return the name ``project`` stores ``key`` under: a path's last segment, else ``key``.
+
+    @param key: a positional key or path of a projection.
+    @return: the name the value is stored under.
+    """
+    if not is_projection_path(key):
+        return key
+    return key.rsplit(".", 1)[-1]
+
+
+def _check_alias_name(name: str) -> None:
+    """Raise ``ValueError`` if FDM would read the alias ``name`` as a path.
+
+    A ``.`` makes a later ``project`` read the name as a path, and ``__getitem__`` splits a
+    key at ``__``, so a value stored under such a name could not be read back by that name.
+
+    @param name: the keyword of an alias.
+    @raises ValueError: If ``name`` contains ``.`` or ``__``.
+    """
+    if "." in name or "__" in name:
+        raise ValueError(
+            f"project(): the name {name!r} contains '.' or '__', which FDM reads as a "
+            "path; choose a name without them."
+        )
+
+
+def _collision_message(
+    name: Any, first: Any, second: Any, keys_by_name: dict[Any, list[Any]]
+) -> str:
+    """Return the error message for two different keys that would both be stored as
+    ``name``. It suggests a keyword name for each key, built from the key, when
+    ``project`` accepts both names and no other key of the call is stored under them.
+
+    @param name: the name both keys would be stored under.
+    @param first: the key given first.
+    @param second: the other key.
+    @param keys_by_name: every key of the call under each name it would be stored under.
+    @return: the message, with suggested names where they would work.
+    """
+    message: str = (
+        f"project(): {first!r} and {second!r} would both be stored as {name!r}; "
+        "choose different names with keywords"
+    )
+    first_name: str | None = _suggested_name(first)
+    second_name: str | None = _suggested_name(second)
+    # Python refuses the same keyword twice
+    if first_name is None or second_name is None or first_name == second_name:
+        return f"{message}."
+    for suggested, key in ((first_name, first), (second_name, second)):
+        if _is_taken(suggested, key, name, keys_by_name):
+            return f"{message}."
+    return f"{message}, e.g. project({first_name}={first!r}, {second_name}={second!r})."
+
+
+def _is_taken(
+    suggested: str, key: Any, name: Any, keys_by_name: dict[Any, list[Any]]
+) -> bool:
+    """Tell whether a key other than ``key`` would still be stored under ``suggested``
+    once both colliding keys are named as suggested.
+
+    @param suggested: the name suggested for ``key``.
+    @param key: one of the two colliding keys.
+    @param name: the name both colliding keys would be stored under; they give it up.
+    @param keys_by_name: every key of the call under each name it would be stored under.
+    @return: True if another key of the call is stored under ``suggested``.
+    """
+    others: list[Any] = [k for k in keys_by_name.get(suggested, []) if k != key]
+    if suggested == name:
+        # the other colliding key gives this name up; a third key would still hold it
+        return len(dict.fromkeys(others)) > 1
+    return len(others) > 0
+
+
+def _suggested_name(key: Any) -> str | None:
+    """Return ``key`` with each ``.`` as ``_`` if that is a keyword name ``project``
+    accepts, else ``None``.
+
+    @param key: one of two colliding keys.
+    @return: the suggested keyword name, or ``None``.
+    """
+    if not isinstance(key, str):
+        return None
+    name: str = key.replace(".", "_")
+    # a name with "__" is refused by _check_alias_name; a Python keyword cannot be passed
+    if not name.isidentifier() or keyword.iskeyword(name) or "__" in name:
+        return None
+    return name
 
 
 class DictionaryAttributeFunction[Key, Value](
@@ -960,7 +1098,8 @@ class DictionaryAttributeFunction[Key, Value](
 
         return result
 
-    def project(self, *keys: str) -> "DictionaryAttributeFunction":
+    # "/": a keyword may be named "self"
+    def project(self, /, *keys: Any, **aliases: Any) -> "DictionaryAttributeFunction":
         """Project the values of this DictionaryAttributeFunction based on the given keys.
 
         Keys may be flat (e.g. ``"name"``) or dot-separated paths (e.g. ``"department.name"``).
@@ -968,44 +1107,62 @@ class DictionaryAttributeFunction[Key, Value](
         the last segment in the result TF.  Missing paths are silently skipped — consistent
         with FDM's convention that absent attributes are simply not present.
 
-        When a flat key and a path key resolve to the same last-segment name, the path key
-        wins because path keys are applied after flat keys.
+        A keyword chooses the name the value is stored under:
+        ``project(dept_name="department.name")`` stores the value under ``dept_name``. Two
+        different keys that would be stored under the same name, such as ``"a.id"`` and
+        ``"b.id"``, raise ``ValueError``: name them with keywords instead (see
+        ``projection_sources``).
 
         @param keys: the keys (or dot-separated paths) to project to.
-        @return: A new DictionaryAttributeFunction instance containing only the specified keys.
-        @raises ValueError: If no keys are provided.
+        @param aliases: name=key pairs; the value found at the key (or path) is stored under
+            the name. A name must not contain ``.`` or ``__``.
+        @return: A new DictionaryAttributeFunction instance whose values hold only the
+            projected attributes, each under its name.
+        @raises ValueError: If no keys are provided, an alias name contains ``.`` or ``__``,
+            or two different keys would get the same name.
         @raises TypeError: If any value in this AF is not a DictionaryAttributeFunction.
         """
-        if len(keys) < 1:
-            raise ValueError("At least one key must be provided for projection.")
+        sources: dict[Any, Any] = projection_sources(keys, aliases)
 
         result: DictionaryAttributeFunction = type(
             self
         )()  # create result instance of the same type as self
 
-        flat_keys: tuple[str, ...] = tuple(k for k in keys if "." not in str(k))
-        path_keys: tuple[str, ...] = tuple(k for k in keys if "." in str(k))
+        # flat keys are found while copying the stored items, so each maps to all its
+        # names (e.g. "name" and n="name"); a path is walked once per name
+        names_by_flat_key: dict[Any, list[Any]] = {}
+        path_by_name: dict[Any, str] = {}
+        for name, source in sources.items():
+            if is_projection_path(source):
+                path_by_name[name] = source
+            else:
+                names_by_flat_key.setdefault(source, []).append(name)
 
         # TODO: make operator, via new transform_values operator?
         # what about inserting multiple items into an AF?
         def _apply_to_tf(
             input_DAF: DictionaryAttributeFunction,
-            flat_keys: tuple[str, ...],
-            path_keys: tuple[str, ...],
         ) -> DictionaryAttributeFunction:
+            """Return ``input_DAF`` projected to the names of the enclosing call."""
             output_DAF: DictionaryAttributeFunction = type(input_DAF)()
             # Copy only stored items that are in the flat projection set:
             for key, value in input_DAF.__dict__["data"].items():
-                if key in flat_keys:
-                    output_DAF[key] = value
+                for name in names_by_flat_key.get(key, ()):
+                    output_DAF[name] = value
             # Carry over computed definitions for projected keys — the lambda
             # itself is preserved, not its current value, so the computation
             # stays live on the projected AF. Note: if the lambda references
-            # a key that was excluded from the projection, it will raise
-            # AttributeError on access (same as dropping a dependency attribute).
+            # a key that was excluded from the projection, or that is stored under
+            # a keyword name, it will raise AttributeError on access (same as
+            # dropping or renaming a dependency attribute). If a keyword or a path's
+            # last segment stores another attribute under a name the lambda reads,
+            # the lambda silently reads that attribute; if a keyword or a rename
+            # stores the computed attribute itself under a name its lambda reads,
+            # reading it recurses without end. See the `project` / `rename` entry
+            # in TODO.md.
             for key, func in input_DAF.__dict__["computed"].items():
-                if key in flat_keys:
-                    output_DAF.add_computed(key, func)
+                for name in names_by_flat_key.get(key, ()):
+                    output_DAF.add_computed(name, func)
             # Note: domain-backed keys (present only via default+domain) are
             # intentionally excluded from flat projection. They are derived from
             # the full attribute space of the source TF; projecting a subset
@@ -1014,8 +1171,8 @@ class DictionaryAttributeFunction[Key, Value](
             # the traversal uses __getitem__, which honours the default function.
             # Resolve dot-separated paths: use __contains__ and __getitem__ so that
             # computed and domain-backed keys are reachable at every level, then
-            # store the final value under the last segment name.
-            for path in path_keys:
+            # store the final value under the path's name.
+            for name, path in path_by_name.items():
                 segments: list[str] = path.split(".")
                 current: DictionaryAttributeFunction = input_DAF
                 found: bool = True
@@ -1030,7 +1187,7 @@ class DictionaryAttributeFunction[Key, Value](
                 if found and isinstance(current, DictionaryAttributeFunction):
                     last: str = segments[-1]
                     if last in current:
-                        output_DAF[last] = current[last]
+                        output_DAF[name] = current[last]
             return output_DAF
 
         # loop over entries of self:
@@ -1041,9 +1198,7 @@ class DictionaryAttributeFunction[Key, Value](
                     f"but found {type(outer_item.value).__name__} at key '{outer_item.key}'."
                 )
             # apply projection to each inner TF:
-            result[outer_item.key] = _apply_to_tf(
-                outer_item.value, flat_keys, path_keys
-            )
+            result[outer_item.key] = _apply_to_tf(outer_item.value)
 
         return result
 
@@ -1098,8 +1253,9 @@ class DictionaryAttributeFunction[Key, Value](
             # Carry over computed definitions under their (potentially renamed) keys.
             # The lambda itself is preserved — only the key changes, the computation
             # stays live. The lambda still references the original attribute names
-            # internally (e.g. tf["age"]), which is correct since rename() only
-            # changes the external key, not how other attributes are accessed.
+            # internally (e.g. tf["age"]), so a rename that stores another attribute
+            # under such a name changes what the lambda reads; see the `project` /
+            # `rename` entry in TODO.md.
             for key, func in outer_item.value.__dict__["computed"].items():
                 new_key = kwargs.get(key, key)
                 renamed.add_computed(new_key, func)

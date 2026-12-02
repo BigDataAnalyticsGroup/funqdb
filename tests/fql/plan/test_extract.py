@@ -523,10 +523,11 @@ def _find_opaques(value: Any) -> list[Opaque]:
     return []
 
 
-def test_project_plan_shows_attribute_names():
+def test_project_plan_shows_attribute_names() -> None:
     """``project`` exposes its attribute names in the plan, without any ``Opaque``.
     Would fail if the internal ``af.project(...)`` lambda leaked into the plan
-    as ``transformation_function``."""
+    as ``transformation_function``, or if a projection without aliases got an
+    (empty) ``aliases`` param."""
     users: RF = _users()  # frozen users relation: name, yob, department
     pipeline: project = project(users, "name", "yob")  # keep name and yob only
     root: PlanChild = pipeline.to_plan().root  # extract without executing
@@ -534,6 +535,19 @@ def test_project_plan_shows_attribute_names():
     assert root.op == "project"  # named after the operator class
     assert root.params["attributes"] == ["name", "yob"]  # tuple -> list, order kept
     assert "transformation_function" not in root.params  # internal lambda hidden
+    assert "aliases" not in root.params  # without keywords the plan has no aliases
+    assert _find_opaques(root) == []  # nothing opaque left in the whole plan
+
+
+def test_project_plan_shows_aliases() -> None:
+    """``project`` exposes its aliases in the plan as ``[name, key]`` pairs.
+    Would fail if the aliases were missing from the plan or hidden behind ``Opaque``."""
+    users: RF = _users()  # frozen users relation: name, yob, department
+    pipeline: project = project(users, dept="department.name")  # one aliased path
+    root: PlanChild = pipeline.to_plan().root  # extract without executing
+    assert isinstance(root, PlanNode)  # an operator node, not a leaf
+    assert root.params["aliases"] == [["dept", "department.name"]]  # one pair
+    assert root.params["attributes"] == []  # no positional attributes were given
     assert _find_opaques(root) == []  # nothing opaque left in the whole plan
 
 
@@ -979,6 +993,22 @@ def test_project_and_group_by_keys_survive_json_roundtrip():
     inner: PlanChild = root.inputs[0]  # the project node below it
     assert isinstance(inner, PlanNode)  # an operator node, not a leaf
     assert inner.params["attributes"] == ["name", "department"]  # restored
+
+
+def test_project_aliases_survive_json_roundtrip() -> None:
+    """``project`` aliases come back from JSON as the same ``[name, key]`` pairs.
+    Would fail if the aliases were written as a dict: reading the plan back takes any
+    dict with ``"type": "node"`` for a plan node, so ``type="node"`` would break it."""
+    users: RF = _users()  # frozen users relation: name, yob, department
+    tag_like: dict[str, str] = {"type": "node"}  # the tag key and value of a plan node
+    pipeline: project = project(users, **tag_like, dept="department.name")  # + a path
+    text: str = pipeline.to_plan().to_json()  # the plan as JSON
+    restored: LogicalPlan = LogicalPlan.from_json(text)  # read back
+    root: PlanChild = restored.root  # the project node
+    pairs: list[list[str]] = [["type", "node"], ["dept", "department.name"]]  # in order
+    assert isinstance(root, PlanNode)  # an operator node, not a leaf
+    assert root.params["aliases"] == pairs  # both pairs intact, in the order given
+    assert root.params["attributes"] == []  # no positional attributes were given
 
 
 # -- Structured ranking keys Attr / Key (007) --------------------------------

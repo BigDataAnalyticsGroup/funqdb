@@ -288,6 +288,12 @@ class Limitation(Enum):
         "The rendered relation enforces no constraint but the primary key, and "
         "fills in no DEFAULT but NULL.",
     )
+    PROJECTED_NAME_COLLISION = (
+        _TRANSPILER,
+        "The renderer stores each column under its last path segment and does not yet "
+        "pass output names to project() as keywords, so it refuses two columns with the "
+        "same last segment (e.g. `t.id AS tid, mi.id AS mid`).",
+    )
 
     PATH_SEPARATOR_NAME = (
         _FQL,
@@ -362,11 +368,6 @@ class Limitation(Enum):
         _FQL,
         "SQL inserts a row whose foreign key is NULL; FDM's ForeignValueConstraint "
         "reads the reference of every inserted tuple and raises on an unmapped one.",
-    )
-    PROJECTED_NAME_COLLISION = (
-        _FQL,
-        "project() keeps the last segment of each path, so two columns of that name "
-        "(e.g. `t.id AS tid, mi.id AS mid`) collapse before they can be renamed.",
     )
 
 

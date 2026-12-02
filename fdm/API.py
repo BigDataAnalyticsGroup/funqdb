@@ -232,17 +232,21 @@ class AttributeFunction[Key, Value](PureFunction):
         """Rel algebra style naming for where."""
         return self.where(predicate, **kwargs)
 
+    # "/": a keyword may be named "self"
     @abstractmethod
-    def project(self, *keys) -> "AttributeFunction":
+    def project(self, /, *keys: Any, **aliases: Any) -> "AttributeFunction":
         """Project the AttributeFunction to the specified keys.
         @param keys: The keys to project to.
-        @return: A new AttributeFunction instance containing only the specified keys.
+        @param aliases: name=key pairs; the value found at the key is stored under the name.
+        @return: A new AttributeFunction instance holding only the projected attributes,
+            each under its name.
         """
         ...
 
-    def π(self, *keys) -> "AttributeFunction":
+    # "/": a keyword may be named "self"
+    def π(self, /, *keys: Any, **aliases: Any) -> "AttributeFunction":
         """Rel algebra style naming for project."""
-        return self.project(*keys)
+        return self.project(*keys, **aliases)
 
     @abstractmethod
     def rename(self, **kwargs) -> "AttributeFunction":

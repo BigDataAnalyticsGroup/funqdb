@@ -117,9 +117,10 @@ Needs small runtime helpers bound in the FQL sandbox, which has an empty
 
 ### T3 Output shape — `parse/query_parser.py` + `render/query_renderer.py`
 
-| Limitation          | SQL                | How to implement                                                                        |
-|---------------------|--------------------|-----------------------------------------------------------------------------------------|
-| `NON_LITERAL_LIMIT` | `LIMIT (SELECT …)` | The optimizer already folds constant expressions. Render the scalar subquery as `k`.    |
+| Limitation                 | SQL                         | How to implement                                                                                                                                                                                                                                             |
+|----------------------------|-----------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `NON_LITERAL_LIMIT`        | `LIMIT (SELECT …)`          | The optimizer already folds constant expressions. Render the scalar subquery as `k`.                                                                                                                                                                         |
+| `PROJECTED_NAME_COLLISION` | `t.id AS tid, mi.id AS mid` | Render each output name as a `project()` keyword (`project(rf, tid="t.id", mid="mi.id")`) with `_render_keyword_arguments`, so the rename step goes away. An output name with `.` cannot be a keyword: project it under a generated keyword, then rename it. |
 
 ### T4 Subqueries and derived relations — bind a relation once, reference it by name
 
@@ -176,7 +177,6 @@ unmapped attribute is false, `Exists` / `Missing` test for it, aggregates skip i
 |---------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|
 | `PROJECT_DROPS_COMPUTED_SOURCE`       | `project()` drops the source attributes a computed column reads; reading them fails, or a definedness test reads them as unmapped. |
 | `UNGROUPED_AGGREGATE_NOT_PROJECTABLE` | An ungrouped aggregate is a TF of scalars, which `project()` cannot take.                                                          |
-| `PROJECTED_NAME_COLLISION`            | `project()` keeps the last path segment, so two columns named the same collapse before a rename.                                   |
 
 ### F3 The `join` operator
 

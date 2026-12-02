@@ -121,8 +121,10 @@ db_schema = RF({
 
 Because schemas are AFs themselves, FQL operators work on them directly:
 
-- **Schema projection**: ``project(db_schema, "users", "departments")`` —
-  extract a sub-schema
+- **Schema selection**: ``filter_keys(db_schema, lambda key: key in {"users"})`` —
+  extract a sub-schema with only the ``users`` relation
+- **Schema projection**: ``project(db_schema, "name")`` — keep only the ``name``
+  attribute in each relation's schema (``project`` works on each value, i.e. each schema-TF)
 - **Schema comparison**: use set operators to find which attributes differ
   between two schemas
 - **Schema composition**: union schemas to build a larger one

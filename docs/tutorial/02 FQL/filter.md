@@ -126,8 +126,8 @@ Available predicate classes:
 Filters the items (e.g. key/value-mappings) mapped to in the ```input``` TF.
 
 *For instance*, this is semantically equivalent to the SELECT-clause in SQL or 𝛑 (projection) in relational algebra
-(as long as they merely pick the attributes to return without transforming them). However, note that we provide a
-separate ```project```-operator for compatibility reasons.
+(as long as they merely pick the attributes to return without transforming them). Note that ```project``` is no
+alternative here: it keeps keys in each *value* of its input, so on a TF of scalars it raises ```TypeError```.
 
 #### RF → RF
 

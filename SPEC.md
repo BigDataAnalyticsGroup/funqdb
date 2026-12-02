@@ -43,6 +43,13 @@ its subtypes unless a subtype entry explicitly says otherwise.
 - `[✅]` *Project to a subset of keys (`project()` / `π`) — flat and path-based keys*  
   Call `af.project(*keys)` or `af.π(*keys)` to retain only specified attributes in each value. Keys can be flat (e.g., `"name"`) or dot-separated paths (e.g., `"department.name"`). Path keys traverse intermediate segments and store the final value under the last segment name. Missing paths are silently skipped. Returns a new AF of the same type with projected values.
 
+- `[✅]` *Name projected keys (`project(dept="department.name")`); a name collision raises*  
+  A keyword names the attribute a key or path is stored under. Two different keys that would be stored under one name
+  (`"a.id"` and `"b.id"`, or `"name"` and `"department.name"`) raise `ValueError` instead of silently losing a value;
+  so does a keyword name with `.` or `__`. The operator `project` checks this when it is built, as the rule needs no
+  data (`projection_sources`). Its plan lists the keywords as `[name, key]` pairs, only when there are any.
+  Tests: `tests/fql/operators/test_projections.py`, `tests/fql/plan/test_extract.py`.
+
 - `[✅]` *Rename keys (`rename()` / `ρ`) — rejects path-based keys*  
   Call `af.rename(**kwargs)` or `af.ρ(**kwargs)` with `old_key=new_key` pairs to rename attributes inside each value. For example, `rf.rename(name="first_name")` renames the `"name"` key to `"first_name"` in each TF. Path-based keys are explicitly rejected with `ValueError`. Returns a new AF of the same type with renamed keys in values.
 

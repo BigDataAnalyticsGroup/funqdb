@@ -170,6 +170,27 @@
 - [ ] reject ambiguous attribute paths with a run of three or more underscores
   (`"a___b"` is read as `a` -> `_b` today) in `_split_attr_path` and `.where()`
   path splitting alike; affects predicates, aggregates and `Attr` (007).
+- [ ] path separators differ: `project` reads only `.` as a path, `[]` (`DictionaryAttributeFunction.__getitem__`)
+  and the keywords of `where` only `__`, predicates (`Eq`, ...) and expressions (`Attr`) both. So `project("a__b")`
+  reads only a key named `a__b` and silently skips the path `a` -> `b`. Decide one rule: `project` also reads `__`
+  (via `_split_attr_path`; then `"a.id"` and `"a__id"` must count as one source in the name-collision check), or
+  `[]` stops reading `__` as a path (see the TODO in the docstring of `DictionaryAttributeFunction.__getitem__`;
+  this also breaks `where(department__name=...)`). Related: the `partition` entry on a key value `"a__b"`, and the
+  `___` entry above. Found in the review of MR !123.
+- [ ] `project`'s path walk checks a segment with `in` (no split) but reads it with `[]` (splits at `__`). If `x`
+  holds a flat key `b__c`, `project("x.b__c")` does not return its value, unlike `project("b__c")` when `b__c` is a
+  top-level key: it raises an error (e.g. `AttributeError` when `x` has no key `b`), or returns `x.b.c` if that
+  exists (pre-existing; found in the review of MR !123).
+- [ ] `project` / `rename`: a computed attribute keeps its lambda, which reads other attributes by name. With
+  `salary` computed as `tf["age"] * 1000`, a keyword, a path's last segment or a rename that stores another
+  attribute under a name the lambda reads changes its value silently: `project(rf, "salary", age="yob")` computes
+  `salary` from `yob`, and `project(rf, "salary", "boss.age")` from the boss's age. If a keyword or a rename stores
+  the computed attribute itself under a name its lambda reads, reading it recurses without end: reading `age` on
+  `project(rf, age="salary").result` or on `rf.rename(age="years", salary="age")` raises `RecursionError`.
+  Related: `PROJECT_DROPS_COMPUTED_SOURCE` (a dropped source attribute). Found in the review of MR !123.
+- [ ] `rename` loses a value silently on a name clash: on a tuple that holds `age` and `yob`, `rename(yob="age")`
+  stores `yob`'s value under `age` and drops the old `age`. `project` raises on the same kind of clash; let
+  `rename` raise too (pre-existing; found in the review of MR !123).
 - [ ] `aggregate`, `group_by_aggregate`, `partition_by_aggregate`: reject non-aggregation
   values given as keyword aggregates (e.g. `big=Gt("salary", 75)` or `Attr(...)`):
   a predicate is evaluated on the partition RF and silently yields `False`, yet the
