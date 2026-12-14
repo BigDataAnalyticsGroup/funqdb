@@ -26,18 +26,24 @@ from pathlib import Path
 
 import pytest
 import sqlglot
+from sqlglot import Expr, exp
 from sqlglot.optimizer.optimizer import optimize
 
 from benchmarks.datasets import LoadedDataset
 from benchmarks.datasets.tpch.tpch_dataset import TPCH
 from benchmarks.job.job_queries import job_query_files
 from benchmarks.tools.limitations import Limitation, UnsupportedSql
-from benchmarks.tools.parse.sql_baseline import reject_non_baseline_sql
+from benchmarks.tools.parse.sql_baseline import (
+    CORPUS_NAMES,
+    ROOT_ONLY_ARGS,
+    SQLGLOT_KEYWORDS,
+    reject_non_baseline_sql,
+)
+from benchmarks.tools.pipeline.stages import Stage
 from benchmarks.tools.sql.optimization import OPTIMIZER_DIALECT, OPTIMIZER_RULES
 from tests.benchmarks.datasets.tpch.extension import open_or_skip
-
-# the one TPC-H query DuckDB ships that the transpiler stops at, and why
-TPCH_STOPPED_QUERIES = {13: Limitation.ALIAS_COLUMN_LIST}
+from tests.benchmarks.tools.testcases.job_cases import job_cases
+from tests.benchmarks.tools.testcases.tpch_cases import tpch_cases
 
 
 def check(sql: str, dialect: str | None = None) -> None:
@@ -59,6 +65,43 @@ def tpch() -> Iterator[LoadedDataset]:
     dataset = open_or_skip(TPCH)  # skips outside CI without the tpch extension
     yield dataset  # its queries and SQL columns
     dataset.close()  # frees the DuckDB and FDM databases
+
+
+_TPCH_CASES = tpch_cases()  # the TPC-H queries with their expected outcome
+# the TPC-H queries that stop before the optimized SQL, and why: Q13 only
+TPCH_STOPPED_QUERIES = {
+    int(case.id.removeprefix("Q")): case.expected_limitation
+    for case in _TPCH_CASES
+    if case.reaches is Stage.PARSE_SQL
+}
+_CORPUS_CASES = job_cases() + _TPCH_CASES  # both benchmark corpora, read once
+_CORPUS_STATEMENTS: list[Expr] = [
+    statement for case in _CORPUS_CASES for statement in sqlglot.parse(case.sql)
+]  # every statement of the JOB and TPC-H queries, parsed once
+
+
+def test_ROOT_ONLY_ARGS_appear_in_the_corpora_only_on_the_statement_itself() -> None:
+    """ORDER BY, LIMIT and WITH stay root-only because the corpora never use them
+    in a subquery or CTE."""
+    for statement in _CORPUS_STATEMENTS:  # every JOB / TPC-H statement
+        for node in statement.walk():  # every node below the root too
+            if node is statement:  # the root may carry them
+                continue  # so it is skipped
+            set_args = {arg for arg, value in node.args.items() if value}  # it sets
+            assert not set_args & ROOT_ONLY_ARGS  # none of the root-only args
+
+
+def test_CORPUS_NAMES_are_exactly_the_keywords_the_corpora_use_as_names() -> None:
+    """CORPUS_NAMES is derived too: the unquoted sqlglot keywords the corpora use as
+    table aliases or column names."""
+    names = {
+        identifier.name.lower()
+        for statement in _CORPUS_STATEMENTS
+        for identifier in statement.find_all(exp.Identifier)
+        if not identifier.quoted and identifier.name.upper() in SQLGLOT_KEYWORDS
+    }  # unquoted names sqlglot also reads as keywords
+
+    assert names == CORPUS_NAMES  # only `character`, which JOB uses as an alias
 
 
 @pytest.mark.parametrize(

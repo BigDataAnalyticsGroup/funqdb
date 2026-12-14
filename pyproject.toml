@@ -26,6 +26,12 @@ dependencies = [
 # directory); it is not installed as a package (formerly `poetry install --no-root`).
 package = false
 
+[tool.pytest.ini_options]
+markers = [
+    "slow: long-running sweep, deselected by default; run it with -m slow",
+]
+addopts = "-m 'not slow'"
+
 [tool.coverage.run]
 # Write **relative** file paths into coverage reports (Cobertura XML,
 # JSON, HTML). Without this, `coverage xml` emits absolute filesystem

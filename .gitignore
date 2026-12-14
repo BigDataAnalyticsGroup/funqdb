@@ -3,6 +3,8 @@
 .claude/projects/
 benchmarks/datasets/job/.data/
 benchmarks/datasets/job/.data_*/
+# the catalog reports, written by a full run of tests/benchmarks/tools/test_catalog.py
+tests/benchmarks/tools/artifacts/
 
 
 # uv-managed virtual environment

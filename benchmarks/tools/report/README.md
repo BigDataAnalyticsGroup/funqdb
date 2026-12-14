@@ -89,7 +89,7 @@ A case contains the results of one run of the pipeline with a specific configura
   - the result of the input or the output run against a SQL database (string or `None`)
   - the result of the input or the output run against an FDM database function (string or `None`)
   - an optional error message if the run failed (string or `None`)
-  - an optional [limitation](contracts.py) that the run documents (or `None`)
+  - an optional [limitation](contracts.py) that the run documents (or `None`), and whether the run checked it
   - a dictionary of settings used for the run (string to string)
 
 A case whose stage keys or intermediate keys do not match its definition raises a `ValueError`.

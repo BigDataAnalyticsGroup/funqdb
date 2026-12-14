@@ -98,6 +98,7 @@ def sample_cases(definition: ReportDefinition) -> list[ReportCase]:
         name="DUPLICATE_ELIMINATION",
         category="fql",
         description="FQL relations are sets, so duplicate SQL rows collapse.",
+        checked=False,
     )
     failing.settings["join_style"] = "explicit"
 

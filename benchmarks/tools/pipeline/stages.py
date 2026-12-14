@@ -18,9 +18,11 @@
 #
 #
 
-"""The transpiler pipeline's stages."""
+"""The transpiler pipeline's stages, and the status column a report shows for each."""
 
 from enum import IntEnum
+
+from benchmarks.tools.shared.stage_column import StageColumn
 
 
 class Stage(IntEnum):
@@ -37,3 +39,13 @@ class Stage(IntEnum):
     def is_data_gated(self) -> bool:
         """Whether only a dataset with data runs this stage."""
         return self >= Stage.EXECUTE
+
+
+FORWARD_STAGE_COLUMNS: dict[Stage, StageColumn] = {
+    Stage.PARSE_SQL: StageColumn("parse_sql", "SQL Parsing"),
+    Stage.OPTIMIZE: StageColumn("optimize", "SQL Optimization"),
+    Stage.PARSE_IR: StageColumn("parse_ir", "IR Parsing"),
+    Stage.RENDER: StageColumn("render", "FQL Rendering"),
+    Stage.EXECUTE: StageColumn("execute", "FQL Execution"),
+    Stage.MATCH: StageColumn("match", "Result Match"),
+}

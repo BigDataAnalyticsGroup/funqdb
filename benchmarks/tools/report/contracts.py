@@ -94,6 +94,8 @@ class ReportLimitation:
     # The group of the gap, for example "fql". The table row shows it as a badge.
     category: str
     description: str
+    # Whether the run confirmed that this gap stopped the case. False marks a diagnosis.
+    checked: bool
 
 
 @dataclass

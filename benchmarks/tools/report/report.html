@@ -431,7 +431,7 @@
         if (!limitation) return '';
         return `
         <div class="limitation-block" data-testid="limitation-block">
-          <div class="limitation-block-label">Expected Limitation</div>
+          <div class="limitation-block-label">Expected Limitation${limitation.checked ? '' : ' (diagnosis, not checked by the run)'}</div>
           <p><strong>[${escapeHtml(limitation.category)}] ${escapeHtml(limitation.name)}</strong>: ${escapeHtml(limitation.description)}</p>
         </div>`;
     }

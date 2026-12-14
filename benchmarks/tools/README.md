@@ -18,7 +18,7 @@ and compares their rows (see [The pipeline](#the-pipeline)).
 | Path                              | Purpose                                                                         |
 |-----------------------------------|---------------------------------------------------------------------------------|
 | `pipeline/run.py`                 | `run_script`, `run_live_script`: run a script through all stages.               |
-| `pipeline/stages.py`              | `Stage`: the stages in order.                                                   |
+| `pipeline/stages.py`              | `Stage`: the stages in order, and the status column of each.                    |
 | `pipeline/results.py`             | `StatementResult`, `ScriptResult`: the status and the output of each stage.     |
 | `pipeline/row_order.py`           | `RowOrder`: the ORDER BY keys as result positions, to check the row order.      |
 | `pipeline/script_schema.py`       | `ScriptSchema`: the schema of a script, with the keys that its DDL changed.     |
@@ -379,6 +379,44 @@ Modules of plain dataclasses, such as `ir/join_equalities.py`, have none.
 `tests/benchmarks/tools/framework/parsing.py` holds the helpers that parse SQL for a test.
 `framework/rendering.py` renders SQL as FQL and runs both on a dataset.
 The section `## SQL transpiler` of `SPEC.md` names the tests of each feature.
+
+#### The test catalog
+
+The catalog runs SQL through the pipeline and states how far each statement gets.
+Each `Case` (`testcases/case.py`) holds the SQL, the dataset, the last `Stage` it `reaches`,
+and the `Limitation` that stops it, if any. A pinned `expected_fql` must match the rendered FQL exactly.
+
+| File                         | Cases                                                                 |
+|------------------------------|-----------------------------------------------------------------------|
+| `testcases/feature_cases.py` | The cases of each SQL feature, on the small datasets.                 |
+| `testcases/job_cases.py`     | The 113 JOB queries on `job_seeds`. Skipped without the JOB data.     |
+| `testcases/tpch_cases.py`    | The 22 TPC-H queries.                                                 |
+
+`test_catalog.py` runs every case and writes one report per catalog to `tests/benchmarks/tools/artifacts/`.
+It writes a report only after a run of all its cases, so a `-k` run changes no artifact.
+The default run leaves out the TPC-H queries that take long (Q2, Q11 and Q22, marked `slow`),
+so it writes no TPC-H report. This run executes all 22 queries and writes it (about 3 minutes):
+
+```bash
+uv run pytest tests/benchmarks/tools/test_catalog.py -k test_tpch -m "slow or not slow"
+```
+
+The reports are not in git: the folder is ignored, because the JOB rows come from locally generated data.
+`test_cases.py` checks that each case is consistent: for example, a case has a limitation exactly when it stops early.
+Each case with a limitation shows it in the report. The run checks it only where the pipeline raises a limitation;
+for a case that fails while its FQL runs or at the row comparison, the report marks it as a diagnosis.
+A fast test runs two matching cases in every `Config` style in each run.
+The slow test `test_style_combinations_change_only_the_rendering` does this for each matching case:
+
+```bash
+uv run pytest tests/benchmarks/tools/test_catalog.py -m slow
+```
+
+After an intended change of the rendered FQL, run the catalog, then update the pins from the new report:
+
+```bash
+uv run python -m tests.benchmarks.tools.update_expected_fql
+```
 
 ### Limitations
 
