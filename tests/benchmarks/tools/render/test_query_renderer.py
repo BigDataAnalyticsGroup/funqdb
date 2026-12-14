@@ -556,6 +556,11 @@ REJECTED_QUERIES = [
         id="output-name-with-a-path-separator",
     ),  # FDM reads `__` as a path
     pytest.param(
+        "SELECT COUNT(*) + 1 AS c, COUNT(*) AS a__b FROM title AS t",
+        Limitation.PATH_SEPARATOR_NAME,
+        id="aggregate-name-with-a-path-separator",
+    ),  # c would read the aggregate as tf.a__b, a path
+    pytest.param(
         "SELECT COUNT(*) AS input_function FROM title AS t",
         Limitation.OPERATOR_PARAMETER_NAME,
         id="aggregate-named-as-a-parameter",

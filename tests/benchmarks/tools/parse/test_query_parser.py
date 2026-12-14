@@ -312,6 +312,50 @@ def test_parse_query_keeps_aggregates_and_their_computations_apart():
     assert computed == {plus: Column(None, "d")}  # reads the aggregate's column
 
 
+def test_parse_query_names_an_aggregate_after_the_output_that_selects_it():
+    """A computed output before that output reads the aggregate under the same name."""
+    query = parse("SELECT COUNT(*) + 1 AS d, COUNT(*) AS c FROM title AS t")  # d first
+
+    held = query.aggregates.by_expression  # the aggregates
+    computed = query.aggregate_computed_columns.by_expression  # computed over them
+    plus = BinaryExpression("+", Column(None, "c"), Literal(1))  # c + 1
+    names = [output.name for output in query.outputs]  # the result's column order
+
+    assert held == {COUNT_ALL: Column(None, "c")}  # named c, not _aggregate_0
+    assert computed == {plus: Column(None, "d")}  # reads the aggregate as c
+    assert names == ["d", "c"]  # the SELECT order stays
+
+
+def test_parse_query_computes_the_argument_of_a_named_aggregate_once():
+    """A subquery in the argument is parsed once, so one computed column holds it."""
+    query = parse(
+        "SELECT SUM(CASE WHEN EXISTS (SELECT * FROM movie_info AS mi "
+        "WHERE mi.info = t.name) THEN 1 ELSE 0 END) AS s FROM title AS t"
+    )  # the aggregate argument is computed per title
+
+    computed = list(query.computed_columns.by_expression.values())  # the arguments
+    (aggregate,) = query.aggregates.by_expression  # the one SUM
+
+    assert computed == [Column(None, "_computed_0")]  # no second copy of the CASE
+    assert aggregate.argument == Column(None, "_computed_0")  # SUM reads that column
+
+
+def test_parse_query_parses_a_named_aggregate_before_an_earlier_output():
+    """An earlier output that computes the aggregate's argument shows the argument's
+    generated column under its alias, which no stored key shadows then."""
+    ast = sqlglot.parse_one(
+        "SELECT t.id + 1 AS year, SUM(t.id + 1) AS s FROM title AS t GROUP BY t.id + 1"
+    )  # year is a stored key of title, but the alias of the computed output only
+
+    query = parse_query(ast, SHADOWING_SCHEMA)  # accepted, not rejected as shadowing
+    plus = BinaryExpression("+", Column(T, "id"), Literal(1))  # t.id + 1
+    computed = query.computed_columns.by_expression  # SUM's argument, made first
+    names = [(output.column.name, output.name) for output in query.outputs]  # in order
+
+    assert computed == {plus: Column(None, "_computed_0")}  # under a generated name
+    assert names == [("_computed_0", "year"), ("s", "s")]  # year reads it by alias
+
+
 def test_parse_query_groups_by_a_column_and_by_a_computed_key():
     """A computed key is held in a computed column, which the output reads as well."""
     query = parse(

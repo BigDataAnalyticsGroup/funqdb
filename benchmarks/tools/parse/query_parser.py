@@ -109,7 +109,9 @@ def _parse_select(
     ast: Expr,
     state: ParseState,
 ) -> None:
-    """Adds the outputs of the SELECT list; a star adds none, which reads its root's attributes."""
+    """Adds the outputs of the SELECT list; a star adds none, which reads its root's attributes.
+    An aggregate that an output selects by itself takes that output's name, others a generated one.
+    """
     wildcards = [column for column in ast.expressions if _is_wildcard_column(column)]
     if wildcards:
         if len(ast.expressions) > 1:
@@ -121,13 +123,25 @@ def _parse_select(
         _reject_partial_star(wildcard, state.query)
         return
 
-    for item in ast.expressions:
+    # first, so an earlier output that computes with the aggregate reads it by this name;
+    # one that computes the aggregate's argument shows the argument's generated column
+    named_aggregates: dict[int, Column] = {}
+    for position, item in enumerate(ast.expressions):
+        if isinstance(item, exp.Alias) and isinstance(item.this, exp.AggFunc):
+            column = _parse_select_item(item.this, item.alias, state)
+            named_aggregates[position] = column
+
+    for position, item in enumerate(ast.expressions):
         if isinstance(item, exp.Alias):
             expression, alias = item.this, item.alias
         else:
             expression, alias = item, item.alias_or_name
 
-        column = _parse_select_item(expression, alias, state)
+        # parsed once: a second parse of a subquery in its argument adds a second column
+        column = named_aggregates.get(position)
+        if column is None:
+            column = _parse_select_item(expression, alias, state)
+
         # an unnamed output (in an INSERT's VALUES subquery) keeps its generated name
         name = alias or column.name
         output = Output(column, name)

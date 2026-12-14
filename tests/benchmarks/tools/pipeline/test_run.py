@@ -1180,6 +1180,20 @@ def test_run_script_matches_with_the_output_names_of_the_ir(
     assert result.sql_result == sql_result  # the reference read the one title
 
 
+def test_run_script_matches_an_aggregate_selected_after_an_output_computed_from_it(
+    one_title: LoadedDataset,
+) -> None:
+    """An aggregate that an output selects by itself takes that output's name, so no
+    helper column is left over."""
+    sql = """SELECT COUNT(*) + 1 AS c, COUNT(*) AS "it's" FROM title AS t"""  # c first
+
+    result = run_script(sql, one_title)  # executes, then compares
+
+    assert result.error is None  # no stage failed
+    assert result.statuses[Stage.MATCH] is True  # FQL has the columns c and it's only
+    assert result.fql_result == "(2, 1)"  # one title: c is 1 + 1, it's is the count 1
+
+
 def test_run_script_leaves_match_unmeasured_for_a_write(
     one_title: LoadedDataset,
 ) -> None:

@@ -65,6 +65,11 @@
   instead (`movie_id__id`, see `Limitation.FOREIGN_KEY_AS_VALUE`), which relies on `build_dbf` storing the key as an
   attribute too (`benchmarks/datasets/README.md`). `uuid` is no substitute: its counter starts at 0 in each process
   (`fdm/API.py`). Decide whether this is a gap in FDM/FQL; if so, the limitation is an FQL topic again.
+- [ ] transpiler, parser: a generated helper name (`_aggregate_N`, `_computed_N`, `_aggregate_computed_N` of
+  `GeneratedColumns`, `benchmarks/tools/ir/query.py`) is not checked against the output names of the user.
+  `SELECT COUNT(*) + 1 AS c, MAX(t.production_year) AS _aggregate_0 FROM title AS t` holds two aggregates named
+  `_aggregate_0`, renders only `_aggregate_0=Count()` and returns the count where SQL returns the maximum. Reject an
+  output whose name matches a generated helper name, or generate a name that no output has.
 - [ ] subqueries — FQL's functional composition already subsumes SQL subqueries
   (uncorrelated = variable assignment, correlated = lambda closures, scalar =
   transforms). Needs a tutorial page demonstrating each SQL pattern in FQL.
