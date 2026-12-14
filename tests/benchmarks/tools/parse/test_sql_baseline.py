@@ -137,16 +137,19 @@ def test_reject_non_baseline_sql_rejects_a_sql92_statement_without_fdm_counterpa
         ("INSERT INTO t (a) VALUES (1) RETURNING a", None),  # PostgreSQL
         ("UPDATE t SET a = 1 RETURNING a", None),  # PostgreSQL
         ("DELETE FROM t RETURNING a", None),  # PostgreSQL
-        ("WITH x AS (SELECT 1) INSERT INTO t (a) VALUES (1)", None),  # WITH on DML
-        ("WITH x AS (SELECT 1) UPDATE t SET a = 1", None),  # WITH on DML
-        ("WITH x AS (SELECT 1) DELETE FROM t", None),  # WITH on DML
+        (
+            "WITH x AS (SELECT a FROM u) INSERT INTO t (a) VALUES (1)",
+            None,
+        ),  # WITH on DML
+        ("WITH x AS (SELECT a FROM u) UPDATE t SET a = 1", None),  # WITH on DML
+        ("WITH x AS (SELECT a FROM u) DELETE FROM t", None),  # WITH on DML
         ("SELECT a FROM t FETCH FIRST 3 ROWS ONLY", None),  # SQL:2008
         ("SELECT a FROM t ORDER BY a LIMIT 3 WITH TIES", None),  # LIMIT option
         ("SELECT DISTINCT ON (a) a FROM t", None),  # PostgreSQL
         ("SELECT a FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY a) = 1", None),
         ("SELECT ROW_NUMBER() OVER (ORDER BY a) AS r FROM t", None),  # SQL:2003
         ("SELECT a FROM t GROUP BY ROLLUP (a)", None),  # SQL:1999
-        ("WITH RECURSIVE r AS (SELECT 1) SELECT * FROM r", None),  # SQL:1999
+        ("WITH RECURSIVE r AS (SELECT a FROM u) SELECT * FROM r", None),  # SQL:1999
         ("SELECT d + INTERVAL '2' WEEK AS w FROM t", None),  # no SQL-92 unit
         ("SELECT d + INTERVAL '2' MONTHS AS w FROM t", None),  # plural
         ("SELECT ABS(a) AS b, a % 2 AS c FROM t", None),  # SQL:1999 / dialects
@@ -178,6 +181,7 @@ def test_reject_non_baseline_sql_rejects_a_sql92_statement_without_fdm_counterpa
         ("SELECT EXTRACT(QUARTER FROM d) AS q FROM t", None),  # no SQL-92 field
         ("SELECT SUBSTRING(a, -2) AS s FROM t", None),  # DuckDB counts from the end
         ("SELECT SUBSTRING(a, 1, -1) AS s FROM t", None),  # DuckDB reads it as empty
+        ("SELECT 1 AS one", None),  # SQL-92 requires FROM; DuckDB does not
     ],
 )
 def test_reject_non_baseline_sql_rejects_sql_outside_the_baseline_as_dialect_specific(
@@ -232,7 +236,7 @@ def test_reject_non_baseline_sql_rejects_a_foreign_value_in_a_baseline_node(sql:
         "SELECT a FROM t WHERE EXISTS (SELECT b FROM u ORDER BY b LIMIT 1)",  # LIMIT
         "SELECT d.b FROM (SELECT b FROM u ORDER BY b) AS d",  # in a derived table
         "WITH x AS (SELECT b FROM u ORDER BY b LIMIT 1) SELECT x.b FROM x",  # in a CTE
-        "SELECT a FROM t WHERE a IN (WITH x AS (SELECT 1 AS b) SELECT b FROM x)",
+        "SELECT a FROM t WHERE a IN (WITH x AS (SELECT u.a AS b FROM u) SELECT b FROM x)",
         "SELECT a FROM t UNION (SELECT a FROM u ORDER BY a LIMIT 2)",  # set operand
         "INSERT INTO t (a) SELECT b FROM u ORDER BY b",  # INSERT's query
     ],
@@ -302,6 +306,8 @@ def test_reject_non_baseline_sql_admits_extensions_and_spellings_of_baseline_nod
         "SELECT DISTINCT a + 1 AS x FROM t ORDER BY a + 1",  # by a computed item
         "INSERT INTO t (a, b) VALUES (1, DEFAULT), (2, NULL)",  # DEFAULT in VALUES
         "INSERT INTO t DEFAULT VALUES",  # SQL-92's empty row
+        "SELECT a FROM t WHERE EXISTS (VALUES (1))",  # VALUES as a query
+        "SELECT a FROM t WHERE a IN (VALUES (1), (2))",  # VALUES as IN's rows
         "CREATE SCHEMA s",  # SQL-92, rejected later
         "CREATE TABLE g (a INT, b INT, PRIMARY KEY (a, b))",  # a table-level key
         "CREATE VIEW v AS SELECT a FROM t",  # a view is defined by its query

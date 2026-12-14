@@ -29,6 +29,28 @@
   bare boolean columns, so `WHERE (t.a OR t.b) IS TRUE` renders `('a' in tf) and ('b' in tf) and ...`. For
   `a = TRUE`, `b = NULL` SQL keeps the row and FQL drops it. Stop at OR/AND as at a nested comparison, and check
   that the reference tests of `Query._needed_reference_tests` (which rely on these guards) stay sound.
+- [ ] transpiler, foreign keys: `resolve_column` (`benchmarks/tools/parse/expression_parser.py`) resolves the key
+  attribute of the target on every read, so a foreign key into a table whose key is not one plain column is refused
+  (`FOREIGN_KEY_AS_VALUE`) also where only the reference is needed: `COUNT(fk)`, `fk IS NULL`, a correlated
+  `fk = key`. Resolve the key attribute only where the value is read. Found in the review of MR !126.
+- [ ] transpiler, grouping: `GROUP BY mc.movie_id, t.id` over the join `mc.movie_id = t.id` reads both keys as
+  `movie_id__id`, so `key_to_value` raises `duplicate name 'movie_id_id'` at execution, without a limitation.
+- [ ] transpiler, joins: a join over values only (`mc.movie_id = t.kind_id`, two foreign keys into different tables,
+  or two plain columns) fails at execution with `NotImplementedError` and no limitation; raise
+  `CARTESIAN_PRODUCT` for it when parsing.
+- [ ] transpiler, grouping: ORDER BY does not recognise a computed group key that compares two columns
+  (`GROUP BY CASE WHEN m.y = m.id THEN 0 ELSE 1 END ORDER BY CASE WHEN m.y = m.id THEN 0 ELSE 1 END`): the optimizer
+  swaps the operands in ORDER BY only, so the order key reads `id` and `y` off the group, which holds neither, and
+  the rows come in another order without an error. Compare the two expressions up to the operand order.
+- [ ] FDM/FQL, paths: a path through a property gives an empty result without an error.
+  `group_by_aggregate(rel, 'movie_id__uuid', c=Count())` on `movies` returns 0 groups, because `uuid` is a property,
+  not an attribute. Raise for a path segment that does not resolve, or resolve a property too.
+- [ ] FQL, grouping: a TF cannot be a grouping key. `group_by_aggregate(rel, 'movie_id', c=Count())` raises
+  `TypeError: unhashable type: 'TF'`. Decide whether a reference groups by the identity of its tuple.
+- [ ] FDM/FQL, keys: there is no way to read the RF key of a referenced tuple. The transpiler reads the key attribute
+  instead (`movie_id__id`, see `Limitation.FOREIGN_KEY_AS_VALUE`), which relies on `build_dbf` storing the key as an
+  attribute too (`benchmarks/datasets/README.md`). `uuid` is no substitute: its counter starts at 0 in each process
+  (`fdm/API.py`). Decide whether this is a gap in FDM/FQL; if so, the limitation is an FQL topic again.
 - [ ] subqueries — FQL's functional composition already subsumes SQL subqueries
   (uncorrelated = variable assignment, correlated = lambda closures, scalar =
   transforms). Needs a tutorial page demonstrating each SQL pattern in FQL.

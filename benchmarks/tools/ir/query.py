@@ -156,6 +156,16 @@ class Query(Statement):
         )
         return column if named is None else named.column
 
+    @property
+    def computed_group_keys(self) -> dict[Expression, Column]:
+        """Each computed GROUP BY key with the column holding it; a computed argument
+        of an aggregate is no group key."""
+        return {
+            expression: column
+            for expression, column in self.computed_columns.by_expression.items()
+            if column in self.group_keys
+        }
+
     def owner_of(self, column: Column) -> Query:
         """The query whose alias `column` reads: this one unless correlated; the outermost if none is as deep."""
         if column.path is None:

@@ -107,6 +107,41 @@ def test_StatementRenderer_render_statement_SELECT_renders_the_query(orders):
     check_fql_reads_as_sql(sql, orders)  # the rendered FQL reads row 1 too
 
 
+def test_StatementRenderer_render_statement_SELECT_reads_a_foreign_key_after_an_UPDATE_of_it(
+    films,
+):
+    """The SELECT reads the key of the genre that the UPDATE wrote as the reference `genre`."""
+    update = "UPDATE film SET genre_id = 2 WHERE id = 1"  # film 1 turns western
+
+    run_on_both_sides(update, films)  # written under the reference `genre`
+    select = "SELECT f.genre_id FROM film AS f WHERE f.genre_id > 1"  # only film 1 now
+    fql = fql_of(select, films.schema())  # the rendered read
+
+    assert "genre__id" in fql  # the key of the referenced genre, not `genre_id`
+    check_fql_reads_as_sql(select, films)  # one row holding 2 on both sides
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "f.genre_id + f.id > 9 OR f.id = 2",  # computed with, beside another branch
+        "CASE WHEN f.genre_id > 5 THEN 1 ELSE 0 END = 0",  # no branch holds for NULL
+        "f.id = 2 OR f.genre_id IN (SELECT g.id FROM genre AS g WHERE g.id > 5)",  # IN
+    ],
+)
+def test_StatementRenderer_render_statement_SELECT_keeps_a_row_whose_foreign_key_is_NULL(
+    condition: str, films
+):
+    """A NULL foreign key makes its comparison unknown, and the row stays where SQL keeps it."""
+    update = "UPDATE film SET genre_id = NULL WHERE id = 2"  # film 2 has no genre
+
+    run_on_both_sides(update, films)  # the reference `genre` of film 2 is unmapped
+
+    check_fql_reads_as_sql(  # film 2 on both sides, never film 1 (genre 1)
+        f"SELECT f.id FROM film AS f WHERE {condition}", films
+    )
+
+
 def test_StatementRenderer_render_statement_INSERT_adds_the_rows(orders):
     """Each VALUES row becomes one tuple under its key."""
     insert = (
@@ -189,6 +224,21 @@ def test_StatementRenderer_render_statement_UPDATE_computes_every_row_before_ass
     check_fql_reads_as_sql(ALL_ORDERS, orders)  # class 5 in every row of both
 
 
+def test_StatementRenderer_render_statement_UPDATE_selects_its_rows_by_a_foreign_key_value(
+    films,
+):
+    """The WHERE of an UPDATE compares the foreign key `film_id` by its key value."""
+    insert = "INSERT INTO poster (film_id, url) VALUES (1, 'a.png'), (2, 'b.png')"  # 2
+    update = "UPDATE poster SET url = 'new.png' WHERE film_id = 2"  # film 2's poster
+
+    run_on_both_sides(insert, films)  # a poster per film on both sides
+    run_on_both_sides(update, films)  # only the poster of film 2 changes
+
+    check_fql_reads_as_sql(  # a.png and new.png on both sides
+        "SELECT p.url FROM poster AS p", films
+    )
+
+
 def test_StatementRenderer_render_statement_UPDATE_to_NULL_unmaps_the_attribute(
     orders,
 ):
@@ -232,6 +282,33 @@ def test_StatementRenderer_render_statement_DELETE_removes_the_selected_rows(ord
     run_on_both_sides(delete, orders)  # row 1 is left on both sides
 
     check_fql_reads_as_sql(ALL_ORDERS, orders)  # only row 1 in both
+
+
+def test_StatementRenderer_render_statement_DELETE_selects_its_rows_by_a_foreign_key_value(
+    films,
+):
+    """An unqualified foreign key in the WHERE of a DELETE reads its key value."""
+    insert = "INSERT INTO film (id, genre_id) VALUES (3, 2)"  # one western film
+    delete = "DELETE FROM film WHERE genre_id = 1"  # the two noir films
+
+    run_on_both_sides(insert, films)  # films 1, 2 (noir) and 3 (western)
+    run_on_both_sides(delete, films)  # removes films 1 and 2
+
+    check_fql_reads_as_sql("SELECT f.id FROM film AS f", films)  # only film 3 is left
+
+
+def test_StatementRenderer_render_statement_DELETE_reads_a_star_in_EXISTS_in_further_parentheses(
+    films,
+):
+    """EXISTS reads no output of its subquery, also when further parentheses wrap it."""
+    delete = (
+        "DELETE FROM genre WHERE id = 2 AND EXISTS "
+        "((SELECT * FROM film AS f, genre AS g WHERE f.genre_id = g.id))"
+    )  # a star over a join, which only EXISTS may read
+
+    run_on_both_sides(delete, films)  # a film with a genre exists: western goes
+
+    check_fql_reads_as_sql("SELECT g.id FROM genre AS g", films)  # only noir is left
 
 
 def test_StatementRenderer_render_statement_CREATE_TABLE_adds_an_empty_relation(orders):

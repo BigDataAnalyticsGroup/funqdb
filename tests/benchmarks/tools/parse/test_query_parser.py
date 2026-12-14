@@ -61,6 +61,8 @@ T = Path(0, "t", "t", ())
 NAME = Column(T, "name")
 YEAR = Column(T, "year")
 COUNT_ALL = AggregateExpression("count", None)
+MC = Path(0, "mc", "mc", ())
+MOVIE_KEY = Column(MC, "movie", key_attribute="id")
 
 
 def parse(sql: str):
@@ -73,11 +75,6 @@ def parse(sql: str):
     ("sql", "limitation"),
     [
         ("SELECT a FROM t UNION SELECT a FROM u", Limitation.SET_OPERATION),  # a union
-        ("SELECT 1", Limitation.NO_FROM),  # no table to read
-        (
-            "SELECT t.id FROM t WHERE EXISTS (VALUES (1))",
-            Limitation.NO_FROM,
-        ),  # a subquery that is no SELECT
         (
             "SELECT t.*, t.id FROM title AS t",
             Limitation.WILDCARD_WITH_EXPRESSIONS,
@@ -133,29 +130,18 @@ def parse(sql: str):
             Limitation.WILDCARD_WITH_EXPRESSIONS,
         ),  # IN reads its subquery's output, which would be mc's attributes
         (
-            "SELECT DISTINCT mc.movie_id FROM movie_companies AS mc",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # grouping for DISTINCT reads the key value
-        (
-            "SELECT mc.id FROM movie_companies AS mc GROUP BY mc.movie_id",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # grouped by a column
-        (
-            "SELECT COUNT(*) AS c FROM movie_companies AS mc GROUP BY mc.movie_id + 1",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # grouped by a computed key
-        (
-            "SELECT mc.id FROM movie_companies AS mc ORDER BY mc.movie_id",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # ordered by a column
-        (
-            "SELECT mc.movie_id AS m FROM movie_companies AS mc ORDER BY m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # by the output name of a foreign key
-        (
             "SELECT COUNT(*) + t.year AS c FROM title AS t",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # without GROUP BY, the one group has no single year
+        (
+            "SELECT COUNT(*) AS c FROM title AS t GROUP BY t.year "
+            "ORDER BY COUNT(*) + t.year",
             Limitation.AGGREGATE_MIXED_WITH_COLUMN,
-        ),  # a group has no single year
+        ),  # an order key that mixes the group key with an aggregate
+        (
+            "SELECT t.id FROM title AS t WHERE EXISTS (VALUES (1))",
+            Limitation.UNSUPPORTED_EXPRESSION,
+        ),  # SQL-92's VALUES as a query, not translated
     ],
 )
 def test_parse_query_rejects_sql_without_an_ir_for_its_limitation(sql, limitation):
@@ -193,7 +179,7 @@ def test_parse_query_rejects_a_computed_output_named_as_a_stored_key(sql):
     with pytest.raises(UnsupportedSql) as raised:  # catalogued
         parse_query(ast, SHADOWING_SCHEMA)  # parsing is what refuses it
 
-    assert raised.value.limitation is Limitation.COMPUTED_ALIAS_SHADOWS_COLUMN  # R4
+    assert raised.value.limitation is Limitation.COMPUTED_ALIAS_SHADOWS_COLUMN  # R3
 
 
 @pytest.mark.parametrize(
@@ -301,6 +287,19 @@ def test_parse_query_names_each_output_by_its_alias_or_its_column():
     assert query.computed_columns.by_expression == {plus: columns[2]}  # holds the value
 
 
+def test_parse_query_selects_a_foreign_key_as_its_key_value():
+    """SQL returns the key value, so the output reads the key of the referenced tuple."""
+    query = parse(
+        "SELECT mc.movie_id, mc.note AS n FROM movie_companies AS mc"
+    )  # a foreign key beside a plain column
+
+    names = [output.name for output in query.outputs]  # in SELECT order
+    columns = [output.column for output in query.outputs]  # what each one reads
+
+    assert names == ["movie_id", "n"]  # the SQL column name, not the reference's
+    assert columns == [MOVIE_KEY, Column(MC, "note")]  # movie.id, no reference
+
+
 def test_parse_query_keeps_aggregates_and_their_computations_apart():
     """An aggregate gets its own column; one computed from it another kind of column."""
     query = parse("SELECT COUNT(*) AS c, COUNT(*) + 1 AS d FROM title AS t")  # both
@@ -322,6 +321,25 @@ def test_parse_query_groups_by_a_column_and_by_a_computed_key():
 
     assert query.group_keys == [Column(None, "y"), NAME]  # in GROUP BY order
     assert query.is_grouped  # derived from the keys
+
+
+def test_parse_query_groups_by_the_key_value_of_a_foreign_key():
+    """The group key is the column the output reads, so the grouped result holds it."""
+    by_column = parse(
+        "SELECT mc.movie_id, COUNT(*) AS c FROM movie_companies AS mc "
+        "GROUP BY mc.movie_id"
+    )  # grouped by the foreign key itself
+    by_computed = parse(
+        "SELECT COUNT(*) AS c FROM movie_companies AS mc GROUP BY mc.movie_id + 1"
+    )  # grouped by a value computed from it
+
+    plus = BinaryExpression("+", MOVIE_KEY, Literal(1))  # movie.id + 1
+    assert by_column.group_keys == [MOVIE_KEY]  # movie.id, no reference
+    assert by_column.outputs[0].column == MOVIE_KEY  # the selected key is the group key
+    assert by_computed.computed_columns.by_expression == {
+        plus: Column(None, "_computed_0")
+    }  # the computation reads movie.id
+    assert by_computed.group_keys == [Column(None, "_computed_0")]  # the computed key
 
 
 def test_parse_query_reads_having_over_aggregates_and_over_columns():
@@ -347,6 +365,15 @@ def test_parse_query_groups_a_distinct_query_by_its_projected_columns():
 
     assert query.group_keys == [NAME, YEAR]  # `b` adds no key
     assert not query.regroups  # the query was not grouped before
+
+
+def test_parse_query_groups_a_distinct_foreign_key_by_its_key_value():
+    """DISTINCT tells the selected key values apart."""
+    query = parse(
+        "SELECT DISTINCT mc.movie_id FROM movie_companies AS mc"
+    )  # one foreign key selected
+
+    assert query.group_keys == [MOVIE_KEY]  # movie.id, no reference
 
 
 def test_parse_query_regroups_a_grouped_distinct_query():
@@ -381,6 +408,19 @@ def test_parse_query_orders_by_a_column_an_output_name_and_an_expression():
         OrderKey(BinaryExpression("+", Column(None, "c"), Literal(1)), True),
     ]  # the output name n reads t.name, c its aggregate's column
     assert query.preserves_order  # derived from the keys
+
+
+def test_parse_query_orders_by_the_key_value_of_a_foreign_key():
+    """A foreign key orders by its key value, named as a column or as an output."""
+    query = parse(
+        "SELECT mc.movie_id AS m FROM movie_companies AS mc "
+        "ORDER BY m, mc.movie_id DESC"
+    )  # by the output name, then by the column
+
+    assert query.order_keys == [
+        OrderKey(MOVIE_KEY, False),
+        OrderKey(MOVIE_KEY, True),
+    ]  # both read movie.id
 
 
 def test_parse_query_keeps_a_correlated_column_next_to_an_aggregate():

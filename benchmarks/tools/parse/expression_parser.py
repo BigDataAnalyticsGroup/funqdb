@@ -20,12 +20,15 @@
 
 """Reads the conditions and values of a query into expressions of the IR."""
 
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
+from typing import TypeGuard
 
 from sqlglot import Expr, exp
 
-from benchmarks.datasets.schema import PrimaryKey
+from benchmarks.datasets.dataset_types import Reference
+from benchmarks.datasets.schema import PrimaryKey, Schema
 from benchmarks.tools.ir.expressions import (
     AggregateExpression,
     BetweenExpression,
@@ -93,34 +96,16 @@ _UNTRANSLATED_TEMPORAL_TYPES = frozenset(
 )
 
 
-def reject_reference_value(expression: Expression) -> None:
-    """Rejects a foreign key read as a value (computed with, aggregated, ordered, grouped or assigned)."""
-    unwrapped = expression.unparenthesized()
-    if _is_reference(unwrapped):
-        raise UnsupportedSql(
-            Limitation.FOREIGN_KEY_AS_VALUE,
-            "Unsupported use of a foreign key as a value: a foreign key is a "
-            "reference in FDM, not the key value SQL reads.",
-        )
-
-
-def parse_operand(
-    expression: Expr,
-    state: ParseState,
-    aggregation_level: bool,
-) -> Expression:
-    """`expression` as the operand of a computation, which reads its value."""
-    operand = parse_value_expression(expression, state, aggregation_level)
-    reject_reference_value(operand)
-    return operand
-
-
 def parse_where_expression(
     expression: Expr,
     state: ParseState,
     aggregation_level: bool = False,
 ) -> Expression:
     """`expression` as a condition or, for anything else, as a value."""
+    group_key = _computed_group_key(expression, state, aggregation_level)
+    if group_key is not None:
+        return group_key
+
     if isinstance(expression, exp.Not):
         value = parse_where_expression(expression.this, state, aggregation_level)
         return UnaryExpression("not", value)
@@ -140,20 +125,25 @@ def parse_where_expression(
         comparison = _parse_binary_where_expression(
             expression, operator, state, aggregation_level
         )
+        operands = (comparison.left, comparison.right)
+        if _reads_a_group(operands, state):
+            _reject_null_literal_comparison(operands)
+            return comparison
+
         key_identity = _key_identity(comparison, state.query)
         if key_identity is not None and operator == "==":
             return key_identity
         if key_identity is not None and operator == "!=":
             return UnaryExpression("not", key_identity)
 
-        _reject_untranslatable_operands(
-            (comparison.left, comparison.right),
-            state.query,
-            equality=operator in _EQUALITY_OPERATORS,
-        )
-        if _is_reference(comparison.left.unparenthesized()):
+        _reject_null_literal_comparison(operands)
+        if operator in _EQUALITY_OPERATORS and _refer_to_one_table(
+            operands, state.query
+        ):
             identity = _REFERENCE_IDENTITY_OPERATORS[operator]
-            return BinaryExpression(identity, comparison.left, comparison.right)
+            left = _as_reference(comparison.left)
+            right = _as_reference(comparison.right)
+            return BinaryExpression(identity, left, right)
         return comparison
 
     if isinstance(expression, exp.Between):
@@ -162,9 +152,7 @@ def parse_where_expression(
         upper = parse_where_expression(
             expression.args["high"], state, aggregation_level
         )
-        _reject_untranslatable_operands(
-            (value, lower, upper), state.query, equality=False
-        )
+        _reject_null_literal_comparison((value, lower, upper))
         return BetweenExpression(value=value, lower=lower, upper=upper)
 
     if isinstance(expression, exp.In):
@@ -175,7 +163,7 @@ def parse_where_expression(
         return ExistsExpression(subquery=subquery)
 
     if isinstance(expression, exp.Like):
-        value = parse_operand(expression.this, state, aggregation_level)
+        value = parse_value_expression(expression.this, state, aggregation_level)
         pattern_node = expression.expression
 
         if not isinstance(pattern_node, exp.Literal) or not pattern_node.is_string:
@@ -193,7 +181,11 @@ def parse_where_expression(
             raise _unsupported_where(expression, "IS tests only NULL, TRUE or FALSE")
 
         if check.value is None:
-            return IsNullExpression(value=value)
+            # a foreign key is NULL when its reference is unmapped; a group holds
+            # its key value instead, which is unmapped then too
+            grouped = _reads_a_group((value,), state)
+            tested = value if grouped else _as_reference(value)
+            return IsNullExpression(value=tested)
 
         if isinstance(check.value, bool):
             return IsBooleanExpression(value=value, expected=check.value)
@@ -209,21 +201,21 @@ def parse_value_expression(
     aggregation_level: bool = False,
 ) -> Expression:
     """`expression` as a value; `aggregation_level` rejects a column outside an aggregate."""
+    group_key = _computed_group_key(expression, state, aggregation_level)
+    if group_key is not None:
+        return group_key
+
     if isinstance(expression, exp.Column):
         if aggregation_level:
-            raise UnsupportedSql(
-                Limitation.AGGREGATE_MIXED_WITH_COLUMN,
-                f"Unsupported column {expression.sql()} beside an aggregate: a group "
-                "has no single value of it.",
-            )
+            raise _column_beside_aggregate(expression, state.query)
         return resolve_column(expression, state)
 
     if isinstance(expression, exp.AggFunc):
         if not aggregation_level:
             raise UnsupportedSql(
-                Limitation.AGGREGATE_MIXED_WITH_COLUMN,
-                f"Unsupported aggregate {expression.sql()} in a value of one row, as "
-                "in WHERE or beside a plain column.",
+                Limitation.INVALID_AGGREGATE_USE,
+                f"Invalid aggregate {expression.sql()} in a value of one row, as in "
+                "WHERE.",
             )
         aggregate_expression = parse_aggregate_expression(expression, state)
         column = state.query.aggregates.column_for(aggregate_expression)
@@ -269,7 +261,7 @@ def parse_value_expression(
         return parse_where_expression(expression, state, aggregation_level)
 
     if isinstance(expression, exp.Neg):
-        value = parse_operand(expression.this, state, aggregation_level)
+        value = parse_value_expression(expression.this, state, aggregation_level)
         return UnaryExpression("-", value)
 
     if type(expression) in _ARITHMETIC_OPERATORS:
@@ -300,9 +292,39 @@ def parse_value_expression(
     )
 
 
+def _column_beside_aggregate(column: exp.Column, query: Query) -> UnsupportedSql:
+    """The rejection of `column` in a value over aggregates; a column of an enclosing query counts as open work."""
+    is_correlated = query.tree.table_of(column.table) is None
+    if is_correlated or _is_group_key(column):
+        return UnsupportedSql(
+            Limitation.AGGREGATE_MIXED_WITH_COLUMN,
+            f"Unsupported column {column.sql()} beside an aggregate in one "
+            "expression.",
+        )
+
+    return UnsupportedSql(
+        Limitation.INVALID_AGGREGATE_USE,
+        f"Invalid column {column.sql()} beside an aggregate: it is no GROUP BY key.",
+    )
+
+
+def _is_group_key(column: exp.Column) -> bool:
+    """True when `column`, or a value it is part of, is a GROUP BY key of its query."""
+    group_node = column.parent_select.args.get("group")
+    if group_node is None:
+        return False
+
+    node: Expr = column
+    while not isinstance(node, exp.Select):
+        if node in group_node.expressions:
+            return True
+        node = node.parent
+    return False
+
+
 def resolve_column(column: exp.Column, state: ParseState) -> Column:
     """`column` read at the end of its alias' path, in this query or the nearest enclosing one declaring it;
-    a foreign key column becomes the reference stored under its name."""
+    a foreign key column reads the key of the tuple that its reference leads to."""
     if not column.table:
         return Column(None, column.name)
 
@@ -322,7 +344,8 @@ def resolve_column(column: exp.Column, state: ParseState) -> Column:
     if reference is None:
         return Column(path, column.name)
 
-    return Column(path, reference.ref_key, is_reference_column=True)
+    key_attribute = _target_key(reference, tree.schema)
+    return Column(path, reference.ref_key, key_attribute=key_attribute)
 
 
 def parse_aggregate_expression(
@@ -350,16 +373,13 @@ def parse_aggregate_expression(
         return AggregateExpression(function=function, argument=None)
     if isinstance(arg, exp.Column):
         column = resolve_column(arg, state)
-        # COUNT reads whether a value is there, which a reference tells as well;
-        # but references cannot be told apart by value
-        if function != exp.Count.key or distinct:
-            reject_reference_value(column)
+        # COUNT reads whether a value is there, which the reference tells
+        if function == exp.Count.key and not distinct:
+            column = column.as_reference()
         return AggregateExpression(
             function=function, argument=column, distinct=distinct
         )
     computed_expression = parse_value_expression(arg, state, aggregation_level=False)
-    if function != exp.Count.key or distinct:
-        reject_reference_value(computed_expression)
     computed_column = state.query.computed_columns.column_for(computed_expression)
     return AggregateExpression(
         function=function, argument=computed_column, distinct=distinct
@@ -385,7 +405,8 @@ def _parse_subquery(ast: Expr, state: ParseState) -> Query:
 
     query = state.query
     schema = query.tree.schema
-    return parse_query(ast, schema, state.ctes, query, state.reserved)
+    # `unnest`: SQL may wrap the subquery in further parentheses
+    return parse_query(ast.unnest(), schema, state.ctes, query, state.reserved)
 
 
 def _key_identity(
@@ -394,9 +415,9 @@ def _key_identity(
     """The identity of a foreign key with the tuple whose key it equals; `None` for other comparisons."""
     left = comparison.left.unparenthesized()
     right = comparison.right.unparenthesized()
-    if _is_reference(right):
+    if _is_foreign_key(right):
         left, right = right, left
-    if not _is_reference(left) or not isinstance(right, Column):
+    if not _is_foreign_key(left) or not isinstance(right, Column):
         return None
     if right.path is None:
         return None
@@ -411,16 +432,13 @@ def _key_identity(
     ):
         return None
 
+    reference = left.as_reference()
     keyed_tuple = Column.tuple_at(right.path)
-    return TupleIdentityExpression(left, keyed_tuple)
+    return TupleIdentityExpression(reference, keyed_tuple)
 
 
-def _reject_untranslatable_operands(
-    operands: tuple[Expression, ...], query: Query, equality: bool
-) -> None:
-    """Rejects operands of one comparison, BETWEEN or IN in `query` that Python would not compare as SQL does.
-    `equality` is True for `=`, `<>` and IN; foreign keys then compare as references, so only keys into one table.
-    """
+def _reject_null_literal_comparison(operands: tuple[Expression, ...]) -> None:
+    """Rejects a NULL literal among the operands of one comparison, BETWEEN or IN."""
     unwrapped = [operand.unparenthesized() for operand in operands]
     if Literal(None) in unwrapped:
         raise UnsupportedSql(
@@ -429,43 +447,98 @@ def _reject_untranslatable_operands(
             "than true or false, so use IS [NOT] NULL.",
         )
 
-    references = [operand for operand in unwrapped if _is_reference(operand)]
-    if not references:
-        return
 
-    if not equality:
+def _refer_to_one_table(operands: tuple[Expression, ...], query: Query) -> bool:
+    """True when every operand, read in `query`, is a foreign key into one table."""
+    unwrapped = [operand.unparenthesized() for operand in operands]
+    foreign_keys = [operand for operand in unwrapped if _is_foreign_key(operand)]
+    if len(foreign_keys) != len(operands):
+        return False
+
+    target_tables = {_target_table(foreign_key, query) for foreign_key in foreign_keys}
+    return len(target_tables) == 1
+
+
+def _computed_group_key(
+    expression: Expr, state: ParseState, aggregation_level: bool
+) -> Expression | None:
+    """`expression` as GROUP BY read it, when the groups are read and it is a computed
+    group key; `None` otherwise. A foreign key in such a key keeps its reference, so
+    the key is found again where the renderer reads it off the group."""
+    computed = state.query.computed_group_keys
+    if not state.post_group or not computed:
+        return None
+    # no group key holds an aggregate; parsing one, or a subquery, would add to the query
+    if expression.find(exp.AggFunc, exp.Select) is not None:
+        return None
+
+    before_grouping = replace(state, post_group=False)
+    try:
+        parsed = parse_where_expression(expression, before_grouping, aggregation_level)
+    except (UnsupportedSql, ValueError):
+        # what cannot be read before grouping is no group key
+        return None
+    return parsed if parsed in computed else None
+
+
+def _reads_a_group(operands: tuple[Expression, ...], state: ParseState) -> bool:
+    """True when the operands are read off a group, which holds key values but neither
+    references nor the grouped tuples: in HAVING or ORDER BY of a grouped query, or
+    when an operand is a group key of an enclosing query."""
+    if state.post_group:
+        return True
+
+    query = state.query
+    for operand in operands:
+        column = operand.unparenthesized()
+        if not isinstance(column, Column) or column.path is None:
+            continue
+        owner = query.owner_of(column)
+        # a subquery reads a group key of its enclosing query after that grouped
+        if owner is not query and column in owner.group_keys:
+            return True
+    return False
+
+
+def _as_reference(expression: Expression) -> Expression:
+    """The reference of the foreign key `expression`, without parentheses; any other expression itself."""
+    unwrapped = expression.unparenthesized()
+    if not _is_foreign_key(unwrapped):
+        return expression
+
+    return unwrapped.as_reference()
+
+
+def _target_key(reference: Reference, schema: Schema) -> str:
+    """The key attribute that the tuples `reference` leads to are stored under in `schema`."""
+    target_table = reference.target_table
+    primary_key = schema.primary_keys.get(target_table)
+    if primary_key is None or len(primary_key.columns) != 1:
         raise UnsupportedSql(
-            Limitation.FOREIGN_KEY_ORDERED,
-            "Unsupported ordering of a foreign key: a reference in FDM has no order, "
-            "where SQL orders the key values.",
+            Limitation.FOREIGN_KEY_AS_VALUE,
+            f"Unsupported value of a foreign key into '{target_table}': that table "
+            "has no single-column primary key to read as the value.",
         )
 
-    if len(references) != len(operands):
+    (key,) = primary_key.columns
+    if schema.reference_of(target_table, key) is not None:
         raise UnsupportedSql(
-            Limitation.FOREIGN_KEY_AGAINST_SCALAR,
-            "Unsupported comparison of a foreign key with a scalar: a foreign key is "
-            "a reference in FDM, not the key value SQL compares.",
+            Limitation.FOREIGN_KEY_AS_VALUE,
+            f"Unsupported value of a foreign key into '{target_table}': its key "
+            f"'{key}' is a foreign key itself.",
         )
-
-    target_tables = {_target_table(reference, query) for reference in references}
-    if len(target_tables) > 1:
-        raise UnsupportedSql(
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-            "Unsupported comparison of foreign keys into different tables: FQL "
-            "compares them as references, which never match, where SQL compares "
-            "their key values.",
-        )
+    return key
 
 
-def _target_table(reference: Column, query: Query) -> str:
-    """The table that `reference`, read in `query`, refers to."""
-    tree = query.owner_of(reference).tree
-    table = tree.table_of(reference.path.alias)
+def _target_table(foreign_key: Column, query: Query) -> str:
+    """The table that `foreign_key`, read in `query`, refers to."""
+    tree = query.owner_of(foreign_key).tree
+    table = tree.table_of(foreign_key.path.alias)
     table_references = tree.schema.references_of(table)
     return next(
         candidate.target_table
         for candidate in table_references
-        if candidate.ref_key == reference.name
+        if candidate.ref_key == foreign_key.name
     )
 
 
@@ -482,8 +555,7 @@ def _parse_in_expression(
         subquery = _parse_subquery(query_node.this, state)
         if len(subquery.outputs) > 1:
             raise ValueError(f"IN compares with one column: {query_node.sql()}.")
-        selected = [output.column for output in subquery.outputs]
-        _reject_untranslatable_operands((value, *selected), subquery, equality=True)
+        _reject_null_literal_comparison((value,))
         if subquery.is_single_value_aggregation:
             aggregate = SubqueryExpression(subquery)
             return BinaryExpression("==", left=value, right=aggregate)
@@ -497,7 +569,12 @@ def _parse_in_expression(
         parse_where_expression(option, state, aggregation_level)
         for option in expression.expressions
     )
-    _reject_untranslatable_operands((value, *options), state.query, equality=True)
+    operands = (value, *options)
+    _reject_null_literal_comparison(operands)
+    grouped = _reads_a_group(operands, state)
+    if not grouped and _refer_to_one_table(operands, state.query):
+        value = _as_reference(value)
+        options = tuple(_as_reference(option) for option in options)
     return InExpression(value=value, options=options)
 
 
@@ -511,7 +588,7 @@ def _parse_case_expression(
     branches = tuple(
         CaseBranch(
             parse_where_expression(if_node.this, state, aggregation_level),
-            parse_operand(if_node.args["true"], state, aggregation_level),
+            parse_value_expression(if_node.args["true"], state, aggregation_level),
         )
         for if_node in searched.args.get("ifs", [])
     )
@@ -520,7 +597,7 @@ def _parse_case_expression(
     default = (
         None
         if default_node is None
-        else parse_operand(default_node, state, aggregation_level)
+        else parse_value_expression(default_node, state, aggregation_level)
     )
 
     return CaseWhenExpression(branches=branches, default=default)
@@ -534,6 +611,9 @@ def _without_case_base(case: exp.Case) -> exp.Case:
         return case
 
     searched = case.copy()
+    # the copy hangs below the CASE it desugars, so that `_is_group_key` walks up
+    # from a column through that CASE, which may be the group key, to its SELECT
+    searched.parent = case
     searched.set("this", None)
     for if_node in searched.args.get("ifs", []):
         compared = base.copy()
@@ -549,7 +629,7 @@ def _parse_substring_expression(
     aggregation_level: bool,
 ) -> SubstringExpression:
     """SUBSTRING with literal bounds, which fix the slice when transpiling."""
-    value = parse_operand(expression.this, state, aggregation_level)
+    value = parse_value_expression(expression.this, state, aggregation_level)
     start = _parse_substring_bound(expression.args.get("start"))
     length_node = expression.args.get("length")
     length = None if length_node is None else _parse_substring_bound(length_node)
@@ -582,7 +662,7 @@ def _parse_extract_expression(
             f"Unsupported EXTRACT part: {expression.this.name.lower()}",
         )
 
-    value = parse_operand(expression.expression, state, aggregation_level)
+    value = parse_value_expression(expression.expression, state, aggregation_level)
     return ExtractExpression(part=part, value=value)
 
 
@@ -615,7 +695,7 @@ def _parse_cast_expression(
 
         # a stored value of another type is rejected by `reject_ill_typed_sql`, so
         # this cast is the optimizer's widening of `DATE ± INTERVAL`: FQL keeps the date
-        return parse_operand(operand, state, aggregation_level)
+        return parse_value_expression(operand, state, aggregation_level)
 
     # int() truncates where SQL rounds, float() ignores a DECIMAL's scale and is
     # double where SQL's FLOAT/REAL is single precision
@@ -626,7 +706,7 @@ def _parse_cast_expression(
             f"SQL does.",
         )
 
-    value = parse_operand(operand, state, aggregation_level)
+    value = parse_value_expression(operand, state, aggregation_level)
     return CastExpression(value)
 
 
@@ -683,8 +763,8 @@ def _parse_binary_value_expression(
     aggregation_level: bool,
 ) -> BinaryExpression:
     """An arithmetic or concatenation operator over two values that are no foreign keys."""
-    left = parse_operand(expression.this, state, aggregation_level)
-    right = parse_operand(expression.expression, state, aggregation_level)
+    left = parse_value_expression(expression.this, state, aggregation_level)
+    right = parse_value_expression(expression.expression, state, aggregation_level)
     return BinaryExpression(operator, left=left, right=right)
 
 
@@ -705,6 +785,6 @@ def _unsupported_where(expression: Expr, cause: str) -> UnsupportedSql:
     )
 
 
-def _is_reference(expression: Expression) -> bool:
-    """True for a foreign key, which the IR reads as its reference."""
-    return isinstance(expression, Column) and expression.is_reference_column
+def _is_foreign_key(expression: Expression) -> TypeGuard[Column]:
+    """True for a foreign key, which the IR reads as its key value."""
+    return isinstance(expression, Column) and bool(expression.key_attribute)

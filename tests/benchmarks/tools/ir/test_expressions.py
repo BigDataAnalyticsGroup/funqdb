@@ -441,6 +441,14 @@ def test_column_segments_of_a_tuple_end_at_the_path():
     assert title.segments(joined=False) == ["movie"]  # mc.movie, no attribute
 
 
+def test_column_segments_of_a_key_value_end_at_the_key_attribute():
+    """The key attribute is read off the tuple the reference leads to."""
+    key_value = Column(MC, "movie", key_attribute="id")  # mc.movie.id
+
+    assert key_value.segments(joined=False) == ["movie", "id"]  # from the root's tuple
+    assert key_value.segments(joined=True) == ["mc", "movie", "id"]  # led by the root
+
+
 def test_column_segments_return_a_fresh_list_on_every_call():
     """Callers extend or join the segments, so repeated calls must not share state."""
     title = Column(Path(0, "t", "mc", ("movie",)), "title")  # t.title, read from mc
@@ -479,6 +487,27 @@ def test_tuple_identity_expression_children_of_a_read_against_a_tuple_are_both_r
     identity = TupleIdentityExpression(read, itself)  # t.episode_of_id is t
 
     assert identity.children() == (read, itself)  # both operands
+
+
+def test_column_as_reference_of_a_column_that_is_no_key_value_is_the_column_itself():
+    """Only a key value is read along a reference, so any other column has none to give."""
+    plain = Column(MC, "note")  # a plain attribute
+    output = Column(None, "c")  # an output name, without a path
+
+    assert plain.as_reference() == plain  # unchanged, not marked as a reference
+    assert output.as_reference() == output  # unchanged as well
+
+
+def test_column_as_reference_of_a_key_value_is_the_reference_it_is_read_along():
+    """The reference keeps path and name and drops the key attribute."""
+    key_value = Column(MC, "movie", key_attribute="pk")  # mc.movie.pk
+
+    reference = key_value.as_reference()  # the tuple mc.movie leads to
+
+    assert reference == Column(MC, "movie", is_reference_column=True)  # mc.movie
+    assert reference.segments(joined=False) == ["movie"]  # the key is not read
+    assert reference.as_reference() == reference  # a reference stays as it is
+    assert key_value.key_attribute == "pk"  # the key value itself is unchanged
 
 
 def test_column_tuple_at_reads_the_tuple_at_the_end_of_its_path():

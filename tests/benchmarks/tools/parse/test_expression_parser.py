@@ -115,8 +115,26 @@ YEAR = Column(T, "year")
 MADE = Column(T, "made")
 MOVIE = Column(M, "movie", True)
 SEQUEL = Column(M, "sequel", True)
-OTHER = Column(M, "other", True)
+MOVIE_KEY = Column(M, "movie", key_attribute="id")
+SEQUEL_KEY = Column(M, "sequel", key_attribute="id")
 SUBSTITUTE = Column(None, "_computed_0")
+# review -> account (keyed by login), -> profile (keyed by a foreign key), -> pair (composite key)
+ACCOUNTS = Schema(
+    references={
+        "review": {
+            "author_id": Reference("author", "account"),
+            "profile_id": Reference("profile", "profile"),
+            "pair_id": Reference("pair", "pair"),
+        },
+        "profile": {"user_id": Reference("user", "account")},
+    },
+    primary_keys={
+        "account": PrimaryKey(("login",)),
+        "profile": PrimaryKey(("user_id",)),
+        "pair": PrimaryKey(("a", "b")),
+    },
+    columns={},
+)
 
 
 def title_state() -> ParseState:
@@ -159,15 +177,19 @@ def computed(sql: str):
         ("(NULL) <> t.year", Limitation.NULL_LITERAL_COMPARISON),  # in parentheses
         ("t.year BETWEEN NULL AND 2", Limitation.NULL_LITERAL_COMPARISON),  # a bound
         ("t.year IN (1, NULL)", Limitation.NULL_LITERAL_COMPARISON),  # a list option
-        ("COUNT(*) > 1", Limitation.AGGREGATE_MIXED_WITH_COLUMN),  # column level
+        (
+            "NULL IN (SELECT m.id FROM mc AS m)",
+            Limitation.NULL_LITERAL_COMPARISON,
+        ),  # tested against a subquery
+        ("COUNT(*) > 1", Limitation.INVALID_AGGREGATE_USE),  # no group in WHERE
+        (
+            "t.year IN (VALUES (1), (2))",
+            Limitation.UNSUPPORTED_EXPRESSION,
+        ),  # SQL-92's rows as a list, not translated
         (
             "t.year = (SELECT m.id FROM mc AS m)",
             Limitation.SCALAR_SUBQUERY_ROWS,
         ),  # rows, no single value
-        (
-            "t.year IN (SELECT m.movie_id FROM mc AS m)",
-            Limitation.FOREIGN_KEY_AGAINST_SCALAR,
-        ),  # a reference selected, a number tested
     ],
 )
 def test_parse_where_expression_rejects_a_condition_for_its_limitation(
@@ -181,74 +203,49 @@ def test_parse_where_expression_rejects_a_condition_for_its_limitation(
 
 
 @pytest.mark.parametrize(
-    ("condition", "limitation"),
+    "condition",
     [
-        ("m.movie_id = 1", Limitation.FOREIGN_KEY_AGAINST_SCALAR),  # a scalar
-        ("1 = (m.movie_id)", Limitation.FOREIGN_KEY_AGAINST_SCALAR),  # either side
-        ("m.movie_id IN (1, 2)", Limitation.FOREIGN_KEY_AGAINST_SCALAR),  # a list
-        (
-            "m.movie_id IN (m.other_id, 2)",
-            Limitation.FOREIGN_KEY_AGAINST_SCALAR,
-        ),  # two references do not make every option one
-        ("m.movie_id < m.other_id", Limitation.FOREIGN_KEY_ORDERED),  # no order
-        ("m.movie_id BETWEEN 1 AND 2", Limitation.FOREIGN_KEY_ORDERED),  # a range
-        ("m.movie_id LIKE 'y'", Limitation.FOREIGN_KEY_AS_VALUE),  # needs the value
-        ("m.movie_id + 1 > 2", Limitation.FOREIGN_KEY_AS_VALUE),  # computed with
-        (
-            "m.movie_id = m.other_id",
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-        ),  # into title and into company: SQL may find equal ids
-        (
-            "m.movie_id <> m.other_id",
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-        ),  # the inequality would always hold
-        (
-            "(m.other_id) = m.movie_id",
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-        ),  # parentheses and side do not hide either reference
-        (
-            "m.movie_id IN (m.sequel_id, m.other_id)",
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-        ),  # one option into another table is enough
-        (
-            "m.movie_id IN (SELECT m2.other_id FROM mc AS m2)",
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-        ),  # the selected reference is read in the subquery
-        (
-            "EXISTS (SELECT m2.id FROM mc AS m2 WHERE m2.other_id = m.movie_id)",
-            Limitation.FOREIGN_KEYS_COMPARED_AS_REFERENCES,
-        ),  # the correlated reference is read in the enclosing query
+        "m.other_id = 1",  # compared with a scalar
+        "m.other_id IS NULL",  # tested for NULL, which would need no value
+        "m.movie_id < m.other_id",  # one of two foreign keys
+        "m.other_id BETWEEN 1 AND 2",  # a range
+        "m.movie_id IN (m.sequel_id, m.other_id)",  # one option of a list
+        "m.other_id + 1 > 2",  # computed with
+        "m.movie_id IN (SELECT m2.other_id FROM mc AS m2)",  # selected in a subquery
+        "EXISTS (SELECT m2.id FROM mc AS m2 WHERE m2.other_id = m.movie_id)",  # correlated
     ],
 )
-def test_parse_where_expression_rejects_a_foreign_key_read_as_a_value(
-    condition, limitation
+def test_parse_where_expression_rejects_the_value_of_a_foreign_key_into_a_table_without_a_key(
+    condition: str,
 ):
-    """A foreign key is a reference: it has no order and compares with references only."""
-    with pytest.raises(UnsupportedSql) as raised:  # by design of the FDM
+    """`company` declares no primary key, so no attribute holds the value of `other_id`."""
+    with pytest.raises(
+        UnsupportedSql, match="single-column primary key"
+    ) as raised:  # the message of the missing key
         parsed(f"SELECT m.id FROM mc AS m WHERE {condition}")  # refused in WHERE
 
-    assert raised.value.limitation is limitation  # the catalog entry of this case
+    assert raised.value.limitation is Limitation.FOREIGN_KEY_AS_VALUE  # catalogued
 
 
 @pytest.mark.parametrize(
-    "condition",
+    ("foreign_key", "message"),
     [
-        "m.movie_id = t.name",  # a column of the target table that is not its key
-        "m.other_id = t.id",  # the key of another table than the reference's target
-        "m.movie_id = t.id + 0",  # the key computed with, no longer the tuple's key
+        ("pair_id", "single-column primary key"),  # the key of pair has two columns
+        ("profile_id", "foreign key itself"),  # the key of profile is a reference
     ],
 )
-def test_parse_where_expression_rejects_a_foreign_key_against_a_correlated_non_key(
-    condition: str,
+def test_parse_where_expression_rejects_the_value_of_a_foreign_key_for_the_key_of_its_target(
+    foreign_key: str, message: str
 ):
-    """Only the key of its target table names the tuple a reference leads to."""
-    with pytest.raises(UnsupportedSql) as raised:  # a reference is no key value
-        parsed(
-            f"SELECT t.id FROM title AS t WHERE EXISTS "
-            f"(SELECT m.id FROM mc AS m WHERE {condition})"
-        )  # t is the enclosing query's
+    """No single attribute of the referenced tuple holds the value SQL compares."""
+    ast = sqlglot.parse_one(
+        f"SELECT r.id FROM review AS r WHERE r.{foreign_key} = 1"
+    )  # reads the value of the foreign key
 
-    assert raised.value.limitation is Limitation.FOREIGN_KEY_AGAINST_SCALAR  # by design
+    with pytest.raises(UnsupportedSql, match=message) as raised:  # per kind of key
+        parse_query(ast, ACCOUNTS)  # refused in WHERE
+
+    assert raised.value.limitation is Limitation.FOREIGN_KEY_AS_VALUE  # catalogued
 
 
 def test_parse_where_expression_rejects_in_a_subquery_of_two_columns():
@@ -309,6 +306,126 @@ def test_parse_where_expression_reads_each_kind_of_condition(condition, expected
     assert query.condition == expected  # the exact node
 
 
+@pytest.mark.parametrize(
+    ("condition", "expected"),
+    [
+        (
+            "m.movie_id = 1",
+            BinaryExpression("==", MOVIE_KEY, Literal(1)),
+        ),  # against a scalar
+        (
+            "1 <> (m.movie_id)",
+            BinaryExpression("!=", Literal(1), ParenExpression(MOVIE_KEY)),
+        ),  # on the right, the parentheses kept
+        (
+            "m.movie_id < m.sequel_id",
+            BinaryExpression("<", MOVIE_KEY, SEQUEL_KEY),
+        ),  # an order needs both values, also into one table
+        (
+            "m.movie_id BETWEEN 1 AND m.sequel_id",
+            BetweenExpression(value=MOVIE_KEY, lower=Literal(1), upper=SEQUEL_KEY),
+        ),  # a range, a foreign key as the upper bound
+        (
+            "3 BETWEEN m.movie_id AND 4",
+            BetweenExpression(value=Literal(3), lower=MOVIE_KEY, upper=Literal(4)),
+        ),  # a foreign key as the lower bound
+        (
+            "m.movie_id IN (3, 4)",
+            InExpression(MOVIE_KEY, (Literal(3), Literal(4))),
+        ),  # a list of scalars
+        (
+            "m.movie_id IN (m.sequel_id, 2)",
+            InExpression(MOVIE_KEY, (SEQUEL_KEY, Literal(2))),
+        ),  # one scalar option makes every operand a value
+        (
+            "m.movie_id LIKE 'y'",
+            LikeExpression(value=MOVIE_KEY, pattern="y"),
+        ),  # matched as text
+        (
+            "m.movie_id + 1 > 2",
+            BinaryExpression(
+                ">", BinaryExpression("+", MOVIE_KEY, Literal(1)), Literal(2)
+            ),
+        ),  # computed with
+    ],
+)
+def test_parse_where_expression_reads_a_foreign_key_as_its_key_value(
+    condition: str, expected
+):
+    """A foreign key that is no reference comparison reads the key of the tuple it refers to."""
+    query = parsed(f"SELECT m.id FROM mc AS m WHERE {condition}")  # one condition
+
+    assert query.condition == expected  # movie.id in place of the reference movie
+
+
+def test_parse_where_expression_reads_the_key_value_under_the_name_of_the_target_key():
+    """The key attribute is the one column of the target's primary key, here `login`."""
+    ast = sqlglot.parse_one(
+        "SELECT r.id FROM review AS r WHERE r.author_id = 'ada'"
+    )  # account is keyed by login, not by id
+
+    query = parse_query(ast, ACCOUNTS)  # the IR over the accounts schema
+
+    author_key = Column(
+        Path(0, "r", "r", ()), "author", key_attribute="login"
+    )  # r.author_id as author.login
+    assert query.condition == BinaryExpression(
+        "==", author_key, Literal("ada")
+    )  # the login of the referenced account
+
+
+def test_parse_where_expression_reads_a_foreign_key_of_an_in_subquery_as_its_key_value():
+    """A subquery selects key values, so the tested foreign key is read as one too."""
+    scalar_tested = parsed(
+        "SELECT t.id FROM title AS t WHERE t.year IN (SELECT m.movie_id FROM mc AS m)"
+    ).condition  # a number against selected foreign keys
+    reference_tested = parsed(
+        "SELECT m.id FROM mc AS m WHERE m.movie_id IN (SELECT m2.sequel_id FROM mc AS m2)"
+    ).condition  # a foreign key against selected foreign keys into the same table
+
+    movie_key = Column(
+        Path(1, "m", "m", ()), "movie", key_attribute="id"
+    )  # m.movie_id, one level down
+    sequel_key = Column(
+        Path(1, "m2", "m2", ()), "sequel", key_attribute="id"
+    )  # m2.sequel_id, one level down
+    assert scalar_tested.value == YEAR  # the plain column unchanged
+    assert [output.column for output in scalar_tested.subquery.outputs] == [
+        movie_key
+    ]  # the subquery selects movie.id
+    assert reference_tested.value == MOVIE_KEY  # no identity test against values
+    assert [output.column for output in reference_tested.subquery.outputs] == [
+        sequel_key
+    ]  # the subquery selects sequel.id
+
+
+@pytest.mark.parametrize(
+    ("condition", "compared"),
+    [
+        ("m.movie_id = t.name", NAME),  # a column of the target that is not its key
+        (
+            "m.movie_id = t.id + 0",
+            BinaryExpression("+", Column(T, "id"), Literal(0)),
+        ),  # the key computed with, no longer the tuple's key
+    ],
+)
+def test_parse_where_expression_reads_a_foreign_key_against_a_correlated_non_key_as_its_key_value(
+    condition: str, compared
+):
+    """Only the key of its target table names the tuple; any other value compares with the key value."""
+    query = parsed(
+        f"SELECT t.id FROM title AS t WHERE EXISTS "
+        f"(SELECT m.id FROM mc AS m WHERE {condition})"
+    )  # t is the enclosing query's
+    movie_key = Column(
+        Path(1, "m", "m", ()), "movie", key_attribute="id"
+    )  # m.movie_id, one level down
+
+    assert query.condition.subquery.condition == BinaryExpression(
+        "==", movie_key, compared
+    )  # no identity with the tuple of t
+
+
 def test_parse_where_expression_tests_a_foreign_key_for_null_and_membership():
     """A definedness test or a list of references reads no key value."""
     is_null = parsed("SELECT m.id FROM mc AS m WHERE m.movie_id IS NULL")  # allowed
@@ -343,8 +460,8 @@ def test_parse_where_expression_compares_foreign_keys_by_identity():
         "is not", MOVIE, SEQUEL
     )  # other tuple
     assert wrapped.condition == BinaryExpression(
-        "is not", ParenExpression(MOVIE), SEQUEL
-    )  # parentheses do not hide the reference
+        "is not", MOVIE, SEQUEL
+    )  # parentheses do not hide the foreign key; the reference is read without them
     correlated_sequel = Column(
         Path(1, "m2", "m2", ()), "sequel", is_reference_column=True
     )  # m2.sequel_id, one level down
@@ -378,9 +495,7 @@ def test_parse_where_expression_reads_a_foreign_key_against_its_target_key_as_an
     negation = UnaryExpression("not", identity)  # leads to another tuple
 
     expected = negation if negated else identity  # by the operator
-    assert (
-        query.condition.subquery.condition == expected
-    )  # no FOREIGN_KEY_AGAINST_SCALAR
+    assert query.condition.subquery.condition == expected  # no FOREIGN_KEY_AS_VALUE
 
 
 def test_parse_where_expression_reads_subqueries():
@@ -465,9 +580,39 @@ def test_parse_where_expression_keeps_an_in_subquery_of_a_widened_date_shift():
     ("sql", "limitation"),
     [
         (
-            "SELECT t.year AS y, COUNT(*) + t.year AS x FROM title AS t",
+            "SELECT COUNT(*) + t.year AS x FROM title AS t GROUP BY t.year",
             Limitation.AGGREGATE_MIXED_WITH_COLUMN,
-        ),  # a column beside an aggregate in one value
+        ),  # a group key beside an aggregate: valid SQL, open work
+        (
+            "SELECT COUNT(*) * (t.year + 1) AS x FROM title AS t GROUP BY t.year + 1",
+            Limitation.AGGREGATE_MIXED_WITH_COLUMN,
+        ),  # the column is part of a computed group key
+        (
+            "SELECT t.id FROM title AS t WHERE t.year > "
+            "(SELECT COUNT(*) + t.year AS c FROM mc AS m)",
+            Limitation.AGGREGATE_MIXED_WITH_COLUMN,
+        ),  # a column of the enclosing query is one value per evaluation
+        (
+            "SELECT COUNT(*) + t.id AS x FROM title AS t GROUP BY t.year",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # t.id is no group key, so SQL refuses it
+        (
+            "SELECT COUNT(*) + t.year AS x FROM title AS t",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # no GROUP BY at all
+        (
+            "SELECT t.year AS y FROM title AS t GROUP BY t.year "
+            "HAVING t.id > 1 AND COUNT(*) > 1",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # HAVING reads a column that is no group key
+        (
+            "SELECT SUM(COUNT(*)) AS x FROM title AS t",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # an aggregate as the argument of an aggregate
+        (
+            "SELECT COUNT(*) AS c FROM title AS t GROUP BY COUNT(*)",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # an aggregate as a group key
         (
             "SELECT UPPER(t.name) AS x FROM title AS t",
             Limitation.UNSUPPORTED_EXPRESSION,
@@ -536,34 +681,6 @@ def test_parse_where_expression_keeps_an_in_subquery_of_a_widened_date_shift():
             "SELECT INTERVAL '1.5' SECOND AS x FROM title AS t",
             Limitation.UNSUPPORTED_EXPRESSION,
         ),  # timedelta refuses a Decimal
-        (
-            "SELECT -m.movie_id AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # negated
-        (
-            "SELECT m.movie_id || 'x' AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # concatenated
-        (
-            "SELECT CAST(m.movie_id AS DOUBLE) AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # cast
-        (
-            "SELECT EXTRACT(YEAR FROM m.movie_id) AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # extracted from
-        (
-            "SELECT SUBSTRING(m.movie_id FROM 1) AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # cut
-        (
-            "SELECT CASE WHEN m.id > 1 THEN m.movie_id END AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # a result of a branch
-        (
-            "SELECT CASE WHEN m.id > 1 THEN 1 ELSE m.movie_id END AS x FROM mc AS m",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # the default result
     ],
 )
 def test_parse_value_expression_rejects_a_value_for_its_limitation(sql, limitation):
@@ -572,14 +689,6 @@ def test_parse_value_expression_rejects_a_value_for_its_limitation(sql, limitati
         parsed(sql)  # refused in the SELECT list
 
     assert raised.value.limitation is limitation  # the catalog entry of this case
-
-
-def test_parse_value_expression_rejects_a_foreign_key_base_of_a_case_against_a_scalar():
-    """The desugared comparison is checked like any other."""
-    with pytest.raises(UnsupportedSql) as raised:  # a reference is no key value
-        parsed("SELECT CASE m.movie_id WHEN 1 THEN 'a' END AS x FROM mc AS m")  # = 1
-
-    assert raised.value.limitation is Limitation.FOREIGN_KEY_AGAINST_SCALAR  # by design
 
 
 @pytest.mark.parametrize(
@@ -632,6 +741,49 @@ def test_parse_value_expression_reads_each_kind_of_value(value, expected):
     expression = computed(f"SELECT {value} AS x FROM title AS t")  # one value
 
     assert expression == expected  # the exact node
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("-m.movie_id", UnaryExpression("-", MOVIE_KEY)),  # negated
+        (
+            "(m.movie_id) * 2",
+            BinaryExpression("*", ParenExpression(MOVIE_KEY), Literal(2)),
+        ),  # multiplied, the parentheses kept
+        ("CAST(m.movie_id AS DOUBLE)", CastExpression(MOVIE_KEY)),  # cast
+        (
+            "CASE WHEN m.id > 1 THEN m.movie_id ELSE m.sequel_id END",
+            CaseWhenExpression(
+                (
+                    CaseBranch(
+                        BinaryExpression(">", Column(M, "id"), Literal(1)), MOVIE_KEY
+                    ),
+                ),
+                SEQUEL_KEY,
+            ),
+        ),  # the result of a branch and the default
+        (
+            "CASE m.movie_id WHEN 1 THEN 'a' END",
+            CaseWhenExpression(
+                (
+                    CaseBranch(
+                        BinaryExpression("==", MOVIE_KEY, Literal(1)), Literal("a")
+                    ),
+                )
+            ),
+        ),  # the base value, desugared into a comparison with a scalar
+    ],
+)
+def test_parse_value_expression_reads_a_foreign_key_operand_as_its_key_value(
+    value: str, expected
+):
+    """A computation reads the key of the tuple a foreign key refers to."""
+    query = parsed(f"SELECT {value} AS x FROM mc AS m")  # one computed output
+
+    assert query.computed_columns.by_expression == {
+        expected: Column(None, "x")
+    }  # movie.id in place of the reference movie
 
 
 @pytest.mark.parametrize(
@@ -764,14 +916,15 @@ def test_parse_aggregate_expression_keeps_an_aggregate_mixing_own_and_enclosing_
     ]  # the argument computed in the subquery, reading the enclosing t.year
 
 
-def test_resolve_column_swizzles_a_foreign_key_into_its_reference():
-    """The column is read under the reference's name, marked as a reference."""
-    query = parsed("SELECT m.movie_id, m.note FROM mc AS m")  # one of each
-    foreign_key, plain = query.outputs  # in SELECT order
+def test_resolve_column_reads_a_foreign_key_as_the_key_of_the_tuple_it_refers_to():
+    """The value SQL reads is the key attribute of the tuple under the reference's name."""
+    query = parsed("SELECT m.id FROM mc AS m")  # the query declaring m
+    state = ParseState(query, {}, frozenset())  # no CTEs, no reserved aliases
+    foreign_key = sqlglot.parse_one("m.movie_id")  # a foreign key of mc
+    plain = sqlglot.parse_one("m.note")  # a plain column of mc
 
-    assert foreign_key.column == MOVIE  # the reference, not movie_id
-    assert foreign_key.name == "movie_id"  # the output keeps the SQL name
-    assert plain.column == Column(M, "note")  # a plain column stays as it is
+    assert resolve_column(foreign_key, state) == MOVIE_KEY  # movie.id, not movie_id
+    assert resolve_column(plain, state) == Column(M, "note")  # stays as it is
 
 
 def test_resolve_column_reads_a_correlated_alias_in_the_enclosing_query():
@@ -811,25 +964,6 @@ def test_parse_aggregate_expression_rejects_a_star_of_one_alias():
 
 
 @pytest.mark.parametrize(
-    ("argument", "limitation"),
-    [
-        ("SUM(m.movie_id)", Limitation.FOREIGN_KEY_AS_VALUE),  # summed
-        ("SUM((m.movie_id))", Limitation.FOREIGN_KEY_AS_VALUE),  # in parentheses
-        ("COUNT(DISTINCT m.movie_id)", Limitation.FOREIGN_KEY_AS_VALUE),  # told apart
-        ("COUNT(DISTINCT (m.movie_id))", Limitation.FOREIGN_KEY_AS_VALUE),  # the same
-    ],
-)
-def test_parse_aggregate_expression_rejects_reading_a_foreign_key_value(
-    argument, limitation
-):
-    """Aggregating or telling references apart needs the key value a reference lacks."""
-    with pytest.raises(UnsupportedSql) as raised:  # a reference has no value
-        parsed(f"SELECT {argument} AS x FROM mc AS m")  # in the SELECT list
-
-    assert raised.value.limitation is limitation  # the catalog entry of this case
-
-
-@pytest.mark.parametrize(
     ("argument", "expected"),
     [
         ("COUNT(*)", AggregateExpression("count", None)),  # rows, no argument
@@ -841,6 +975,11 @@ def test_parse_aggregate_expression_rejects_reading_a_foreign_key_value(
         ("SUM(m.id)", AggregateExpression("sum", Column(M, "id"))),  # added up
         ("AVG(m.id)", AggregateExpression("avg", Column(M, "id"))),  # averaged
         ("COUNT(m.movie_id)", AggregateExpression("count", MOVIE)),  # counts values
+        ("SUM(m.movie_id)", AggregateExpression("sum", MOVIE_KEY)),  # adds key values
+        (
+            "COUNT(DISTINCT m.movie_id)",
+            AggregateExpression("count", MOVIE_KEY, True),
+        ),  # told apart by key value
         (
             "COUNT((m.movie_id))",
             AggregateExpression("count", SUBSTITUTE),
@@ -852,6 +991,24 @@ def test_parse_aggregate_expression_reads_each_kind_of_argument(argument, expect
     query = parsed(f"SELECT {argument} AS x FROM mc AS m")  # one aggregate
 
     assert query.aggregates.by_expression == {expected: Column(None, "x")}  # held in x
+
+
+def test_parse_aggregate_expression_computes_a_foreign_key_in_parentheses_as_its_key_value():
+    """An aggregate that reads values reads the key value through the parentheses too."""
+    query = parsed(
+        "SELECT SUM((m.movie_id)) AS s, COUNT(DISTINCT (m.sequel_id)) AS d FROM mc AS m"
+    )  # two foreign keys in parentheses
+
+    assert query.computed_columns.by_expression == {
+        ParenExpression(MOVIE_KEY): Column(None, "_computed_0"),
+        ParenExpression(SEQUEL_KEY): Column(None, "_computed_1"),
+    }  # movie.id and sequel.id, no references
+    assert query.aggregates.by_expression == {
+        AggregateExpression("sum", Column(None, "_computed_0")): Column(None, "s"),
+        AggregateExpression("count", Column(None, "_computed_1"), True): Column(
+            None, "d"
+        ),
+    }  # the aggregates read those columns
 
 
 def test_parse_aggregate_expression_computes_an_argument_first():

@@ -27,7 +27,7 @@ from decimal import Decimal
 import duckdb
 import pytest
 
-from benchmarks.datasets.dataset import LoadedDataset
+from benchmarks.datasets.dataset import DatasetDefinition, LoadedDataset
 from benchmarks.datasets.dataset_types import Reference
 from benchmarks.datasets.fql_runtime import FQL_RUNTIME
 from benchmarks.datasets.movies.movies_dataset import MOVIES
@@ -46,6 +46,7 @@ from benchmarks.tools.ir.expressions import (
 from benchmarks.tools.ir.query import Query
 from benchmarks.tools.limitations import Limitation, UnsupportedSql
 from benchmarks.tools.render.config import Config, OperatorResult
+from benchmarks.tools.render.fragments import group_aware_segments
 from benchmarks.tools.render.query_renderer import QueryRenderer, ValueBase
 from tests.benchmarks.tools.framework.parsing import query_from_sql
 from tests.benchmarks.tools.framework.rendering import check_fql_reads_as_sql, fql_of
@@ -126,9 +127,9 @@ CONFIGS = [
         id="paths",
     ),  # path access, structured predicates under method calls
 ]
-# Queries on `movies` whose result is the same under SQL and FQL. A foreign key is
-# never read as a value, and a computed column keeps its source column: both are
-# limitations the transpiler catalogs.
+# Queries on `movies` whose result is the same under SQL and FQL. A computed column
+# keeps its source column, and no query selects two columns that project to one
+# attribute name: both are limitations the transpiler catalogs.
 MOVIES_QUERIES = [
     pytest.param(
         "SELECT t.title FROM title AS t WHERE t.production_year > 2000", id="filter"
@@ -383,6 +384,130 @@ MOVIES_QUERIES = [
         "SELECT r.title FROM recent AS r",
         id="cte",
     ),  # an inlined CTE
+    pytest.param(
+        "SELECT mc.note FROM movie_companies AS mc "
+        "WHERE mc.movie_id = 4 OR mc.company_id BETWEEN 2 AND 3",
+        id="foreign-key-against-scalars",
+    ),  # the key value in an equality and in a range
+    pytest.param(
+        "SELECT mc.id FROM movie_companies AS mc "
+        "WHERE mc.movie_id IN (1, 4) AND mc.movie_id + 1 > 2",
+        id="foreign-key-in-a-list-and-computed-with",
+    ),  # the key value in a list and in arithmetic
+    pytest.param(
+        "SELECT ml.id FROM movie_link AS ml WHERE ml.movie_id < ml.linked_movie_id",
+        id="foreign-keys-into-one-table-ordered",
+    ),  # an order needs the key values of both references
+    pytest.param(
+        "SELECT mc.id FROM movie_companies AS mc WHERE mc.movie_id = mc.company_id",
+        id="foreign-keys-into-different-tables",
+    ),  # other tuples, yet equal key values in 2 of 13 rows
+    pytest.param(
+        "SELECT mc.note, mc.movie_id AS m FROM movie_companies AS mc "
+        "ORDER BY mc.movie_id DESC, mc.id",
+        id="foreign-key-selected-and-ordered-by",
+    ),  # the key value as an output and as the order key
+    pytest.param(
+        "SELECT mc.movie_id, COUNT(*) AS c, SUM(mc.company_id) AS s "
+        "FROM movie_companies AS mc GROUP BY mc.movie_id "
+        "HAVING MAX(mc.company_id) > 1",
+        id="foreign-key-grouped-and-aggregated",
+    ),  # the key value as the group key and as an aggregate argument
+    pytest.param(
+        "SELECT mc.movie_id, COUNT(*) AS c FROM movie_companies AS mc "
+        "GROUP BY mc.movie_id HAVING mc.movie_id IS NOT NULL",
+        id="grouped-foreign-key-tested-not-null-in-having",
+    ),  # the group holds the key value, not the reference: all 10 groups stay
+    pytest.param(
+        "SELECT t.kind_id, COUNT(*) AS c FROM title AS t "
+        "GROUP BY t.kind_id HAVING t.kind_id IS NULL",
+        id="grouped-foreign-key-tested-null-in-having",
+    ),  # no title lacks a kind, so no group stays
+    pytest.param(
+        "SELECT mc.movie_id, COUNT(*) AS c FROM movie_companies AS mc "
+        "GROUP BY mc.movie_id HAVING EXISTS "
+        "(SELECT * FROM title AS t WHERE t.id = mc.movie_id AND t.production_year > 2000)",
+        id="subquery-in-having-reads-a-grouped-foreign-key",
+    ),  # the group holds the key value only, which the subquery compares with t.id
+    pytest.param(
+        "SELECT t.id, COUNT(*) AS c FROM title AS t GROUP BY t.id HAVING EXISTS "
+        "(SELECT * FROM movie_companies AS mc WHERE mc.movie_id = t.id)",
+        id="subquery-in-having-reads-a-grouped-key",
+    ),  # the group is no title tuple, so the foreign key compares with its key value
+    pytest.param(
+        "SELECT mc.id FROM movie_companies AS mc WHERE EXISTS "
+        "(SELECT t.id FROM title AS t GROUP BY t.id HAVING mc.movie_id = t.id)",
+        id="having-of-a-subquery-compares-its-grouped-key-with-a-foreign-key",
+    ),  # the same comparison, with the group inside the subquery: all 13 rows
+    pytest.param(
+        "SELECT t.kind_id, COUNT(*) AS c FROM title AS t GROUP BY t.kind_id, "
+        "CASE WHEN t.kind_id IS NULL THEN 0 ELSE t.production_year END "
+        "HAVING CASE WHEN t.kind_id IS NULL THEN 0 ELSE t.production_year END = 1999",
+        id="having-repeats-a-computed-key-over-a-grouped-foreign-key",
+    ),  # the computed key as GROUP BY read it, although kind_id is a group key too
+    pytest.param(
+        "SELECT a.movie_id, COUNT(*) AS c FROM aka_title AS a GROUP BY a.movie_id, "
+        "CASE WHEN a.episode_of_id = a.movie_id THEN 1 ELSE 0 END "
+        "HAVING CASE WHEN a.episode_of_id = a.movie_id THEN 1 ELSE 0 END = 1",
+        id="having-repeats-a-computed-key-comparing-a-grouped-foreign-key",
+    ),  # the same for the equality of two foreign keys into one table
+    pytest.param(
+        "SELECT t.kind_id, SUM(CASE WHEN t.kind_id IS NULL THEN 0 ELSE 1 END) AS s "
+        "FROM title AS t GROUP BY t.kind_id "
+        "HAVING CASE WHEN t.kind_id IS NULL THEN 0 ELSE 1 END = 1",
+        id="having-repeats-a-computed-aggregate-argument",
+    ),  # the argument is computed before grouping, yet no group holds it: 4 groups
+    pytest.param(
+        "SELECT t.kind_id, SUM(CASE WHEN t.kind_id IS NULL THEN 0 ELSE 1 END) AS s "
+        "FROM title AS t GROUP BY t.kind_id "
+        "ORDER BY CASE WHEN t.kind_id IS NULL THEN 0 ELSE 1 END, t.kind_id",
+        id="order-by-repeats-a-computed-aggregate-argument",
+    ),  # the same in an order key
+    pytest.param(
+        "SELECT t.episode_of_id IS NULL AS missing, COUNT(*) AS c FROM title AS t "
+        "GROUP BY t.episode_of_id IS NULL HAVING t.episode_of_id IS NULL",
+        id="having-repeats-a-null-test-that-is-the-group-key",
+    ),  # the group holds the outcome of the test, not episode_of_id: (True, 16)
+    pytest.param(
+        "SELECT t.kind_id, COUNT(*) AS c FROM title AS t "
+        "GROUP BY t.kind_id, t.kind_id IS NOT NULL HAVING t.kind_id IS NOT NULL",
+        id="having-repeats-a-null-test-of-a-grouped-foreign-key",
+    ),  # the same, with the tested foreign key as a group key too: 4 groups
+    pytest.param(
+        "SELECT t.production_year + 1 AS y FROM title AS t "
+        "GROUP BY t.production_year + 1 "
+        "HAVING SUM(CASE WHEN t.episode_of_id = t.id THEN 1 ELSE 0 END) = 0",
+        id="having-aggregates-beside-a-computed-group-key",
+    ),  # the aggregate's argument is parsed once, as HAVING reads it: all 13 groups
+    pytest.param(
+        "SELECT t.title FROM title AS t WHERE EXISTS "
+        "((SELECT * FROM aka_title AS akt WHERE akt.movie_id = t.id))",
+        id="exists-of-a-subquery-in-further-parentheses",
+    ),  # the parentheses change nothing
+    pytest.param(
+        "SELECT DISTINCT mc.movie_id FROM movie_companies AS mc",
+        id="foreign-key-distinct",
+    ),  # 10 key values in 13 rows
+    pytest.param(
+        "SELECT COUNT(DISTINCT mc.movie_id) AS d, MIN(mc.company_id) AS low, "
+        "COUNT(*) AS n FROM movie_companies AS mc",
+        id="foreign-key-in-ungrouped-aggregates",
+    ),  # told apart and compared by key value
+    pytest.param(
+        "SELECT t.title FROM title AS t "
+        "WHERE t.id IN (SELECT mc.movie_id FROM movie_companies AS mc)",
+        id="key-in-a-subquery-of-foreign-keys",
+    ),  # the shape of TPC-H Q18: 10 of 19 titles
+    pytest.param(
+        "SELECT mc.id FROM movie_companies AS mc "
+        "WHERE mc.movie_id NOT IN (SELECT mi.movie_id FROM movie_info AS mi)",
+        id="foreign-key-not-in-a-subquery-of-foreign-keys",
+    ),  # key values on both sides
+    pytest.param(
+        "SELECT mc.id FROM movie_companies AS mc, cast_info AS ci "
+        "WHERE mc.movie_id = ci.movie_id AND mc.company_id < ci.person_id",
+        id="foreign-keys-of-two-roots-compared",
+    ),  # the join stays a reference join; the filter reads two key values
 ]
 # Queries on `movies` that the renderer rejects, each with the limitation it raises.
 REJECTED_QUERIES = [
@@ -403,6 +528,28 @@ REJECTED_QUERIES = [
         Limitation.PROJECTED_NAME_COLLISION,
         id="projected-name-collision",
     ),  # both paths end in `title` before the rename
+    pytest.param(
+        "SELECT mc.movie_id, mc.company_id FROM movie_companies AS mc",
+        Limitation.PROJECTED_NAME_COLLISION,
+        id="two-foreign-keys-projected",
+    ),  # both key values are read as `...id` before the rename
+    pytest.param(
+        "SELECT CASE t.production_year WHEN 1999 THEN 1 ELSE 0 END + COUNT(*) AS x "
+        "FROM title AS t GROUP BY CASE t.production_year WHEN 1999 THEN 1 ELSE 0 END",
+        Limitation.AGGREGATE_MIXED_WITH_COLUMN,
+        id="simple-case-as-a-group-key-beside-an-aggregate",
+    ),  # valid SQL: the whole CASE is the group key
+    pytest.param(
+        "SELECT CASE t.production_year WHEN 2000 THEN COUNT(*) ELSE 0 END AS x "
+        "FROM title AS t GROUP BY t.production_year",
+        Limitation.AGGREGATE_MIXED_WITH_COLUMN,
+        id="simple-case-of-a-group-key-beside-an-aggregate",
+    ),  # the base of a simple CASE is a column beside the aggregate too
+    pytest.param(
+        "WITH gone AS (DELETE FROM movie_link) SELECT t.id FROM title AS t",
+        Limitation.DIALECT_SPECIFIC,
+        id="cte-that-writes",
+    ),  # only a query defines a CTE in ISO SQL
     pytest.param(
         'SELECT t.title AS "a__b" FROM title AS t',
         Limitation.PATH_SEPARATOR_NAME,
@@ -436,6 +583,48 @@ REJECTED_QUERIES = [
         Limitation.OPERATOR_PARAMETER_NAME,
         id="grouped-aggregate-named-self",
     ),  # the same for group_by_aggregate
+]
+# The tables of the `links` dataset below. A star marks a key column.
+#
+#   link                       node
+#   +--------------+           +--------+
+#   | *id          |           | *id    |
+#   |  source_id --+---------->|        |
+#   |  target_id --+---------->|        |
+#   +--------------+           +--------+
+#
+#   links: 1: 1 -> 1, 2: 1 -> 2, 3: 2 -> 2, 4: 2 -> 1, 5: 2 -> 1
+#   so two of the four groups (source_id, target_id) lead to one node twice
+LINK_KEYS = {"link": PrimaryKey.of("id"), "node": PrimaryKey.of("id")}  # plain keys
+# what every query below selects: the four groups (source_id, target_id) of `link`
+LINK_GROUPS = (
+    "SELECT l.source_id, l.target_id, COUNT(*) AS c FROM link AS l "
+    "GROUP BY l.source_id, l.target_id"
+)
+# CASE over the two foreign keys of `link`: 0 for a loop
+LOOP_CASE = "CASE WHEN l.source_id = l.target_id THEN 0 ELSE 1 END"
+# CASE over one foreign key of `link`, as a computed group key: 1 for every link
+MAPPED_CASE = "CASE WHEN l.source_id IS NULL THEN 0 ELSE 1 END"
+# Queries on `links` that read foreign keys after grouping.
+GROUPED_LINK_QUERIES = [
+    pytest.param(
+        f"{LINK_GROUPS} HAVING l.source_id = l.target_id", id="having-equal"
+    ),  # the groups (1, 1) and (2, 2)
+    pytest.param(
+        f"{LINK_GROUPS} HAVING l.source_id <> l.target_id", id="having-not-equal"
+    ),  # the groups (1, 2) and (2, 1)
+    pytest.param(
+        f"{LINK_GROUPS} HAVING l.source_id IN (l.target_id)", id="having-in-a-list"
+    ),  # as the equality
+    pytest.param(
+        f"{LINK_GROUPS} ORDER BY {LOOP_CASE}, l.source_id, l.target_id",
+        id="order-by-case",
+    ),  # the two loops first
+    pytest.param(
+        f"SELECT {MAPPED_CASE} AS k, COUNT(*) AS c FROM link AS l "
+        f"GROUP BY {MAPPED_CASE} HAVING {MAPPED_CASE} = 1",
+        id="having-repeats-a-computed-key-that-tests-a-foreign-key",
+    ),  # the group holds the computed key, not `source_id`: the one group of 5 stays
 ]
 # Queries on `special_names`, whose names need quotes in SQL and care in FQL.
 SPECIAL_NAMES_QUERIES = [
@@ -472,6 +661,41 @@ def special_names() -> Iterator[LoadedDataset]:
     dataset.close()  # releases the DuckDB connection
 
 
+def build_links_connection() -> duckdb.DuckDBPyConnection:
+    """A fresh DuckDB connection with two nodes and the five links drawn above."""
+    connection = duckdb.connect()  # in memory, private to one dataset
+    connection.execute("CREATE TABLE node (id INTEGER)")  # the target of both keys
+    connection.execute(
+        "CREATE TABLE link (id INTEGER, source_id INTEGER, target_id INTEGER)"
+    )  # two foreign keys into `node`
+    connection.execute("INSERT INTO node VALUES (1), (2)")  # the two nodes
+    connection.execute(
+        "INSERT INTO link VALUES (1, 1, 1), (2, 1, 2), (3, 2, 2), (4, 2, 1), (5, 2, 1)"
+    )  # two loops, and three links between different nodes
+    return connection  # read by `LINKS.open`
+
+
+LINKS = DatasetDefinition(
+    name="links",
+    references={
+        "link": {
+            "source_id": Reference("source_id", "node"),
+            "target_id": Reference("target_id", "node"),
+        }
+    },
+    primary_keys=LINK_KEYS,
+    build_connection=build_links_connection,
+)
+
+
+@pytest.fixture(scope="module")
+def links() -> Iterator[LoadedDataset]:
+    """The `links` dataset, shared by the tests below that only read it."""
+    dataset = LINKS.open()  # the same rows on both sides
+    yield dataset  # read, never written
+    dataset.close()  # releases the DuckDB connection
+
+
 def test_QueryRenderer_render_expression_rejects_a_correlated_column_outside_its_query():
     """A correlated column reads its enclosing tuple, which only a rendered query binds."""
     query = parse(CORRELATED_EXISTS)  # a correlated EXISTS
@@ -483,6 +707,22 @@ def test_QueryRenderer_render_expression_rejects_a_correlated_column_outside_its
         ValueError, match="outside the query that encloses it"
     ):  # t.title
         renderer.render_expression(subquery.condition, subquery, base, False)  # unbound
+
+
+def test_group_aware_segments_rejects_the_reference_of_a_grouped_foreign_key():
+    """A group holds the key value of a grouped foreign key, so its reference cannot be read off the group."""
+    sql = (
+        "SELECT mc.movie_id, COUNT(*) AS c FROM movie_companies AS mc "
+        "GROUP BY mc.movie_id"
+    )  # grouped by a foreign key
+    query = parse(sql)  # over the test schema, whose reference is named `movie`
+    (group_key,) = query.group_keys  # the key value `movie.id`
+    reference = group_key.as_reference()  # the reference `movie` itself
+
+    with pytest.raises(UnsupportedSql) as rejection:  # nothing to read it from
+        group_aware_segments(reference, query, True, False)  # read after grouping
+
+    assert rejection.value.limitation is Limitation.FOREIGN_KEY_AS_VALUE  # as cataloged
 
 
 @pytest.mark.parametrize(("sql", "limitation"), REJECTED_QUERIES)
@@ -689,6 +929,15 @@ def test_QueryRenderer_render_query_reads_the_rows_duckdb_reads_on_movies(
 ):
     """Each query reads the same rows in FQL as in DuckDB, in every style."""
     check_fql_reads_as_sql(sql, movies, config)  # raises on other rows
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+@pytest.mark.parametrize("sql", GROUPED_LINK_QUERIES)
+def test_QueryRenderer_render_query_reads_foreign_keys_as_the_groups_hold_them(
+    sql, config, links
+):
+    """After grouping, a grouped foreign key is read by its key value, and a computed key over foreign keys as that key."""
+    check_fql_reads_as_sql(sql, links, config)  # raises on other rows or another order
 
 
 @pytest.mark.parametrize("config", CONFIGS)

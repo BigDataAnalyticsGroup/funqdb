@@ -52,19 +52,10 @@ class Limitation(Enum):
         self.category = category
         self.description = description
 
-    NO_FROM = (
-        _REJECTED,
-        "A query without a FROM table has no relation to translate.",
-    )
     LIMIT_WITHOUT_ORDER = (
         _REJECTED,
         "LIMIT without ORDER BY picks arbitrary rows, which is meaningless on FQL's "
         "unordered relations.",
-    )
-    AGGREGATE_MIXED_WITH_COLUMN = (
-        _REJECTED,
-        "An expression mixes aggregates with plain columns at one level (e.g. a "
-        "group key added to `COUNT(*)`, or an aggregate in WHERE).",
     )
     EXISTS_OVER_AGGREGATE = (
         _REJECTED,
@@ -91,31 +82,6 @@ class Limitation(Enum):
         "The SQL-92 statement has no FDM counterpart (e.g. ALTER: a tuple function "
         "carries whatever attributes it was given, there is no schema to alter; "
         "GRANT, REVOKE, COMMIT, ROLLBACK).",
-    )
-    FOREIGN_KEY_AGAINST_SCALAR = (
-        _REJECTED,
-        "A foreign key is swizzled into a reference in FDM, not the key value SQL "
-        "compares, so it cannot be tested for equality with a scalar.",
-    )
-    FOREIGN_KEY_AS_VALUE = (
-        _REJECTED,
-        "A foreign key is swizzled into a reference in FDM, not the key value SQL "
-        "selects, computes with, aggregates, groups or assigns.",
-    )
-    FOREIGN_KEY_ORDERED = (
-        _REJECTED,
-        "A reference has no order, where SQL orders the key values foreign keys "
-        "hold.",
-    )
-    FOREIGN_KEY_TO_NON_KEY = (
-        _REJECTED,
-        "A foreign key leads to the tuple stored under the target table's key, "
-        "so equating it with any other column follows no reference.",
-    )
-    FOREIGN_KEYS_COMPARED_AS_REFERENCES = (
-        _REJECTED,
-        "FQL compares two foreign keys as references, which never match for keys "
-        "into different tables, where SQL finds equal key values.",
     )
     REFERENCE_NOT_ROW_COMPARABLE = (
         _REJECTED,
@@ -204,6 +170,12 @@ class Limitation(Enum):
         "dialect's extension (QUARTER, a WEEK INTERVAL, ILIKE, CONCAT(), MEDIAN, "
         "TEXT, QUALIFY, ASOF JOIN, TRUNCATE, IF EXISTS, RETURNING, …).",
     )
+    INVALID_AGGREGATE_USE = (
+        _REJECTED,
+        "An aggregate stands where SQL reads the value of one row (WHERE, a GROUP BY "
+        "key, an aggregate's argument, a written value), or beside a column that is "
+        "no group key; SQL itself refuses both.",
+    )
 
     SET_OPERATION = (
         _TRANSPILER,
@@ -264,15 +236,32 @@ class Limitation(Enum):
         "Only inner joins translate: following a reference drops the tuples an "
         "outer join keeps. A NATURAL join translates only over known shared columns.",
     )
+    ALIASED_RELATION = (
+        _TRANSPILER,
+        "One relation under several aliases enters the DBF once per alias, and "
+        "join refuses a reference into it, as the reference names no alias.",
+    )
     SELECT_SUBQUERY_RECURSION = (
         _TRANSPILER,
         "A SELECT-list scalar subquery is attached to the relation it aggregates, "
         "so reading it recurses without bound.",
     )
-    SUBQUERY_PER_ROW = (
+    AGGREGATE_MIXED_WITH_COLUMN = (
         _TRANSPILER,
-        "A subquery is rendered into the enclosing predicate and evaluated for "
-        "every row (no decorrelation), which takes too long.",
+        "An expression mixes a group key, or a column of an enclosing query, with "
+        "an aggregate (e.g. `t.production_year + COUNT(*)`), which the parser "
+        "reads as a column outside its group.",
+    )
+    PROJECT_DROPS_COMPUTED_SOURCE = (
+        _TRANSPILER,
+        "The rendered project() drops the source attributes a computed column "
+        "reads, so the column cannot be evaluated, or a definedness test reads them "
+        "as unmapped.",
+    )
+    JOIN_ROWS_READ_ONLY = (
+        _TRANSPILER,
+        "The renderer adds a computed column to the rows of join, which are "
+        "read-only, filtered or not.",
     )
     DML_MODIFIER = (
         _TRANSPILER,
@@ -292,9 +281,17 @@ class Limitation(Enum):
         _TRANSPILER,
         "The renderer stores each column under its last path segment and does not yet "
         "pass output names to project() as keywords, so it refuses two columns with the "
-        "same last segment (e.g. `t.id AS tid, mi.id AS mid`).",
+        "same last segment (e.g. `t.id AS tid, mi.id AS mid`, or two foreign keys "
+        "whose targets both have the key `id`).",
     )
 
+    FOREIGN_KEY_AS_VALUE = (
+        _TRANSPILER,
+        "The transpiler reads the value of a foreign key as the key attribute of the "
+        "tuple it refers to. It does not do so for a join with a plain column that is "
+        "not the target's key, for an assigned value that is no literal, or for any "
+        "use of a foreign key into a target whose key is not one plain column.",
+    )
     PATH_SEPARATOR_NAME = (
         _FQL,
         "FDM reads `__` inside a key as a path separator, so a name containing it "
@@ -304,30 +301,21 @@ class Limitation(Enum):
         _FQL,
         "Only tables have an FDM counterpart, not views or schemas.",
     )
-    PROJECT_DROPS_COMPUTED_SOURCE = (
-        _FQL,
-        "project() drops the source attributes a computed column reads, so the "
-        "column cannot be evaluated, or a definedness test reads them as unmapped.",
-    )
     UNGROUPED_AGGREGATE_NOT_PROJECTABLE = (
         _FQL,
         "An ungrouped aggregation is one TF of scalars, which project() cannot "
         "take, so helper aggregates stay on the result.",
     )
-    FILTERED_JOIN_READ_ONLY = (
+    SUBQUERY_PER_ROW = (
         _FQL,
-        "A filter on the join tuples returns a read-only relation, so no computed "
-        "column can be added after it.",
+        "The FQL evaluates the subquery once per row of the enclosing predicate, "
+        "which takes too long to run: funqDB has no decorrelation. So the "
+        "translation is rendered but neither run nor compared.",
     )
     CARTESIAN_PRODUCT = (
         _FQL,
-        "join refuses relations connected by no reference, so a Cartesian product "
-        "(or a theta-only join) is not executable.",
-    )
-    ALIASED_RELATION = (
-        _FQL,
-        "Dropping unused references clones every relation, which splits the "
-        "aliases of one relation apart and isolates all but the last.",
+        "join refuses relations connected by no reference, so a Cartesian product, "
+        "a join over plain values only or a theta-only join is not executable.",
     )
     NULL_IN_PREDICATE = (
         _FQL,
@@ -353,7 +341,9 @@ class Limitation(Enum):
     NULL_IN_GROUPING = (
         _FQL,
         "SQL groups NULLs into one group, while FQL's partition raises on an "
-        "unmapped grouping key, and a filter lambda around it drops the row.",
+        "unmapped grouping key, and a filter lambda around it drops the row. A key "
+        "read along an unmapped reference, as a NULL foreign key is, drops the row "
+        "without an error.",
     )
     NULL_ORDERING = (
         _FQL,

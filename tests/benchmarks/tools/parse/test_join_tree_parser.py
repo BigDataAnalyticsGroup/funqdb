@@ -168,7 +168,7 @@ def test_split_conditions_rejects_a_foreign_key_equated_with_a_non_key(condition
     with pytest.raises(UnsupportedSql) as raised:  # no reference leads there
         equality_of(condition)  # refused while reading the condition
 
-    assert raised.value.limitation is Limitation.FOREIGN_KEY_TO_NON_KEY  # by design
+    assert raised.value.limitation is Limitation.FOREIGN_KEY_AS_VALUE  # no value
 
 
 @pytest.mark.parametrize(

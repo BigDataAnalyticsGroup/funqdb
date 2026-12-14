@@ -25,6 +25,7 @@ from decimal import Decimal
 
 from benchmarks.tools.ir.expressions import Column
 from benchmarks.tools.ir.query import Query
+from benchmarks.tools.limitations import Limitation, UnsupportedSql
 from benchmarks.tools.render.fql_names import (
     GROUP_KEY_SEPARATOR,
     reject_unaddressable_name,
@@ -39,8 +40,27 @@ def group_aware_segments(
     if post_group and column in query.group_keys:
         group_key = render_group_key_attribute(column, joined)
         return [group_key]
+    if post_group and _is_reference_of_group_key(column, query):
+        raise UnsupportedSql(
+            Limitation.FOREIGN_KEY_AS_VALUE,
+            f"Unsupported read of the grouped foreign key '{column.name}' as a "
+            "reference: a group holds its key value only.",
+        )
 
     return column.segments(joined)
+
+
+def _is_reference_of_group_key(column: Column, query: Query) -> bool:
+    """True when `column` is the reference that a foreign key among the group keys of
+    `query` is read along."""
+    if not column.is_reference_column:
+        return False
+
+    return any(
+        group_key.as_reference() == column
+        for group_key in query.group_keys
+        if group_key.key_attribute
+    )
 
 
 def render_group_key_attribute(column: Column, joined: bool) -> str:

@@ -48,7 +48,6 @@ from benchmarks.tools.ir.statements import (
 )
 from benchmarks.tools.limitations import Limitation, UnsupportedSql
 from benchmarks.tools.parse.expression_parser import (
-    parse_operand,
     parse_value_expression,
 )
 from benchmarks.tools.parse.node_args import arg_names
@@ -113,9 +112,7 @@ def parse_statement(ast: Expr, schema: Schema) -> Statement:
 def _parse_statement(ast: Expr, schema: Schema) -> Statement:
     """`ast` as its IR, by its kind of statement."""
     if isinstance(ast, (exp.Select, exp.SetOperation)):
-        query = parse_query(ast, schema)
-        _reject_foreign_key_output(query)
-        return query
+        return parse_query(ast, schema)
 
     # unquoted names are case-insensitive, and the checks below compare them with the
     # schema's; the optimizer normalizes a query, but writes do not go through it
@@ -259,7 +256,8 @@ def _parse_update(ast: exp.Update, schema: Schema) -> Update:
     state = ParseState(query, {}, reserved)
     value_nodes = [output.unalias() for output in select.expressions]
     values = [
-        parse_operand(node, state, aggregation_level=False) for node in value_nodes
+        parse_value_expression(node, state, aggregation_level=False)
+        for node in value_nodes
     ]
     for column, node, value in zip(columns, value_nodes, values):
         if _written_literal(value) is None:
@@ -358,17 +356,6 @@ def _qualify(select: exp.Select, schema: Schema) -> None:
         expand_stars=False,
         expand_alias_refs=False,
     )
-
-
-def _reject_foreign_key_output(query: Query) -> None:
-    """Rejects a foreign key in the result: SQL returns its key value, FDM the tuple it refers to."""
-    for output in query.outputs:
-        if output.column.is_reference_column:
-            raise UnsupportedSql(
-                Limitation.FOREIGN_KEY_AS_VALUE,
-                f"Unsupported output '{output.name}': SQL returns the value of the "
-                "foreign key, while FDM holds the tuple it refers to.",
-            )
 
 
 def _is_default_keyword(value: Expr) -> bool:

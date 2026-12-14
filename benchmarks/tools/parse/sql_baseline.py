@@ -458,7 +458,10 @@ def _is_baseline_distinct(distinct: exp.Distinct) -> bool:
 
 
 def _is_baseline_select(select: exp.Select) -> bool:
-    """True when a SELECT DISTINCT orders only by selected items or their names, as SQL-92 requires."""
+    """True when `select` has a FROM and, with DISTINCT, orders only by selected items or their names, as SQL-92 requires."""
+    if not select.args.get("from_"):
+        return False
+
     order = select.args.get("order")
     if not select.args.get("distinct") or order is None:
         return True

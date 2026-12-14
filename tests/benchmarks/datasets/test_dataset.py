@@ -527,6 +527,22 @@ def test_build_dbf_swizzles_foreign_keys_into_references():
     assert second["sequel_id"] == 1  # beside its key column
 
 
+def test_build_dbf_stores_the_key_of_each_tuple_as_its_key_attribute_too():
+    """The transpiler reads the value of a foreign key as this attribute of the referenced tuple."""
+    rows = {
+        "genre": [{"id": 7}, {"id": 3}],
+        "movie": [{"id": 5, "genre_id": 3}],
+    }  # keys that are no row positions
+    references = {"movie": {"genre_id": Reference("genre", "genre")}}  # movie -> genre
+    keys = {"genre": ID, "movie": ID}  # both keyed by id
+
+    dbf = build_dbf("cinema", rows, references, keys)  # the FDM database
+    key_attributes = {item.key: item.value["id"] for item in dbf.genre}  # per RF key
+
+    assert key_attributes == {7: 7, 3: 3}  # each tuple holds the key it is stored under
+    assert dbf.movie[5]["genre"]["id"] == 3  # so genre_id reads along the reference
+
+
 def test_build_dbf_leaves_NULL_column_unmapped():
     """A NULL value maps no attribute; every other value is kept as it is."""
     rows = {"genre": [{"id": 1, "label": None}, {"id": 2, "label": "noir"}]}  # one NULL

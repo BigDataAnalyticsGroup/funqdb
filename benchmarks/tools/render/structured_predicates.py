@@ -92,6 +92,10 @@ class StructuredPredicates:
         if isinstance(expression, ParenExpression):
             return self.render(expression.value)
 
+        # a computed group key is one attribute of the group, which a lambda reads
+        if self.post_group and expression in self.query.computed_group_keys:
+            return None
+
         mapped_column = expression.not_null_tested_column()
         if mapped_column is not None:
             return self._definedness(Exists, mapped_column)

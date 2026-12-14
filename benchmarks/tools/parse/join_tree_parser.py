@@ -60,10 +60,8 @@ class SplitConditions:
 def read_from(
     ast: exp.Select, ctes: dict[str, CteDefinition], reserved: frozenset[str]
 ) -> FromClause:
-    """The FROM clause of `ast`; a CTE alias stands for the CTE's table."""
-    from_node = ast.args.get("from_")
-    if from_node is None:
-        raise UnsupportedSql(Limitation.NO_FROM, "From not found.")
+    """The FROM clause of `ast`, which the baseline check requires; a CTE alias stands for the CTE's table."""
+    from_node = ast.args["from_"]
 
     join_nodes = ast.args.get("joins") or []
     for join_node in join_nodes:
@@ -216,14 +214,14 @@ def _edge(
     key_table = tables[key.table]
     if target_table != key_table:
         raise UnsupportedSql(
-            Limitation.FOREIGN_KEY_TO_NON_KEY,
+            Limitation.FOREIGN_KEY_AS_VALUE,
             f"Unsupported join: a foreign key into '{target_table}' is equated with "
             f"'{key.table}.{key.name}' of '{key_table}'.",
         )
     key_columns = PrimaryKey((key.name,))
     if schema.primary_keys.get(target_table) != key_columns:
         raise UnsupportedSql(
-            Limitation.FOREIGN_KEY_TO_NON_KEY,
+            Limitation.FOREIGN_KEY_AS_VALUE,
             f"Unsupported join: a foreign key is equated with "
             f"'{key.table}.{key.name}', which is not the key of '{target_table}'.",
         )
@@ -238,7 +236,7 @@ def _foreign_key_equality(
     right_reference: Reference,
 ) -> ForeignKeyEquality | None:
     """The equality of two foreign keys into one table; `None` for other tables or one key twice."""
-    # keys into different tables stay a filter, which the expression parser rejects
+    # keys into different tables stay a filter, which compares their key values
     target_table = left_reference.target_table
     left_read = ReferenceRead(left.table, left_reference.ref_key)
     right_read = ReferenceRead(right.table, right_reference.ref_key)

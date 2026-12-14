@@ -29,8 +29,10 @@ from benchmarks.tools.parse.cte import CteDefinition
 
 @dataclass(frozen=True)
 class ParseState:
-    """A query's IR while it is parsed, with its visible CTEs and reserved aliases."""
+    """A query's IR while it is parsed, with its visible CTEs and reserved aliases;
+    `post_group` while a clause is parsed that reads the groups of a grouped query."""
 
     query: Query
     ctes: dict[str, CteDefinition]
     reserved: frozenset[str]
+    post_group: bool = False

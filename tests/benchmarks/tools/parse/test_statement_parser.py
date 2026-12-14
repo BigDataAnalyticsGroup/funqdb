@@ -39,7 +39,7 @@ from benchmarks.tools.ir.expressions import (
     UnaryExpression,
 )
 from benchmarks.tools.ir.paths import Path
-from benchmarks.tools.ir.query import Query
+from benchmarks.tools.ir.query import Output, Query
 from benchmarks.tools.ir.statements import (
     Assignment,
     CreateTable,
@@ -150,14 +150,12 @@ def inserted_row(sql: str, schema: Schema = SCHEMA) -> dict:
             "UPDATE title SET year = DEFAULT",
             Limitation.UNSUPPORTED_EXPRESSION,
         ),  # keyword
-        ("UPDATE mc SET note = movie_id", Limitation.FOREIGN_KEY_AS_VALUE),  # read
-        ("UPDATE mc SET movie_id = id + 1", Limitation.FOREIGN_KEY_AS_VALUE),  # written
-        ("SELECT mc.movie_id FROM mc", Limitation.FOREIGN_KEY_AS_VALUE),  # selected
         (
-            "SELECT mc.note, mc.movie_id AS m FROM mc",
-            Limitation.FOREIGN_KEY_AS_VALUE,
-        ),  # selected under an alias, after a plain column
-        ("CREATE VIEW v AS SELECT 1", Limitation.NON_TABLE_OBJECT),  # created
+            "UPDATE title SET year = COUNT(*)",
+            Limitation.INVALID_AGGREGATE_USE,
+        ),  # no group
+        ("UPDATE mc SET movie_id = id + 1", Limitation.FOREIGN_KEY_AS_VALUE),  # written
+        ("CREATE VIEW v AS SELECT t.a FROM t", Limitation.NON_TABLE_OBJECT),  # created
         ("DROP VIEW v", Limitation.NON_TABLE_OBJECT),  # dropped: the other call site
         ("CREATE TABLE g", Limitation.TABLE_WITHOUT_PRIMARY_KEY),  # no column list
         ("CREATE TABLE g (id INT)", Limitation.TABLE_WITHOUT_PRIMARY_KEY),  # no key
@@ -464,14 +462,6 @@ def test_parse_statement_insert_rejects_a_converted_value_in_a_row():
     assert raised.value.limitation is Limitation.LITERAL_TYPE_COERCION  # the reason
 
 
-def test_parse_statement_delete_applies_the_foreign_key_rules_to_its_where():
-    """An unqualified foreign key is recognised as one, as in a query."""
-    with pytest.raises(UnsupportedSql) as raised:  # a reference is no key value
-        parsed("DELETE FROM mc WHERE movie_id = 1")  # unqualified, against a scalar
-
-    assert raised.value.limitation is Limitation.FOREIGN_KEY_AGAINST_SCALAR  # in WHERE
-
-
 @pytest.mark.parametrize(
     "value",
     ["exact * 1.123", "exact / 3"],  # both have more digits than the column's scale
@@ -501,14 +491,24 @@ def test_parse_statement_keeps_a_select_as_a_query():
     assert statement.tree.table_of("nokey") == "nokey"  # of the named table
 
 
-def test_parse_statement_keeps_a_foreign_key_an_in_subquery_selects():
-    """IN compares the subquery's foreign key as a reference, so only the result refuses one."""
+def test_parse_statement_selects_a_foreign_key_as_its_key_value():
+    """The result holds the key value SQL returns, also under an alias and in an IN subquery."""
     statement = parsed(
-        "SELECT mc.id FROM mc WHERE mc.movie_id IN (SELECT other.movie_id FROM mc AS other)"
-    )  # a reference tested against the references the subquery selects
+        "SELECT mc.note, mc.movie_id AS m FROM mc "
+        "WHERE mc.movie_id IN (SELECT other.movie_id FROM mc AS other)"
+    )  # a foreign key selected, tested, and selected by the subquery
+    movie_key = Column(
+        Path(0, "mc", "mc", ()), "movie", key_attribute="id"
+    )  # mc.movie_id as movie.id
+    other_key = Column(
+        Path(1, "other", "other", ()), "movie", key_attribute="id"
+    )  # other.movie_id, one level down
 
-    subquery = statement.condition.subquery  # the IN subquery
-    assert subquery.outputs[0].column.is_reference_column  # kept as the reference
+    assert statement.outputs[1] == Output(movie_key, "m")  # the key value as m
+    assert statement.condition.value == movie_key  # tested by its key value
+    assert statement.condition.subquery.outputs == [
+        Output(other_key, "movie_id")
+    ]  # the subquery selects key values
 
 
 def test_parse_statement_drop_names_its_table():
@@ -570,6 +570,18 @@ def test_parse_statement_reads_names_of_a_write_as_sql_does():
     assert insert.written_table == "title"  # the declared name
     year_value = insert.rows[0][TITLE_COLUMNS.index("year")]  # the value under year
     assert year_value == Literal(2)  # the declared column
+
+
+def test_parse_statement_delete_reads_an_unqualified_foreign_key_as_its_key_value():
+    """An unqualified foreign key is recognised as one, as in a query."""
+    delete = parsed("DELETE FROM mc WHERE movie_id = 1")  # against a scalar
+    movie_key = Column(
+        Path(0, "mc", "mc", ()), "movie", key_attribute="id"
+    )  # mc.movie_id as movie.id
+
+    assert delete.query.condition == BinaryExpression(
+        "==", movie_key, Literal(1)
+    )  # the rows whose movie has the key 1
 
 
 def test_parse_statement_delete_reads_the_rows_of_its_where():
@@ -780,6 +792,16 @@ def test_parse_statement_update_assigns_a_foreign_key_under_its_reference_name()
     )  # in SET order
     where = BinaryExpression("==", mc, Literal(1))  # id = 1
     assert update.query.condition == where  # the rows to write
+
+
+def test_parse_statement_update_reads_a_foreign_key_as_its_key_value():
+    """A SET value that reads a foreign key reads the key of the tuple it refers to."""
+    update = parsed("UPDATE mc SET note = movie_id", UNTYPED)  # untyped: no type check
+    movie_key = Column(
+        Path(0, "mc", "mc", ()), "movie", key_attribute="id"
+    )  # mc.movie_id as movie.id
+
+    assert update.assignments == (Assignment("note", movie_key),)  # movie.id stored
 
 
 def test_parse_statement_update_reads_an_unqualified_column_of_the_written_table():

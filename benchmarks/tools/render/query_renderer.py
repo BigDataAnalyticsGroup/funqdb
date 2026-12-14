@@ -950,7 +950,11 @@ class QueryRenderer:
         tuple holding it. A reference on the way is read, not tested: in a filter
         lambda the failed read drops a tuple without it, as the join drops it."""
         read = self._column_read(column, query, value_base, post_group)
-        *holder_segments, attribute = read.segments
+        segments = read.segments
+        # a key value is there when its reference is; grouping reintroduces it as one attribute
+        if column.key_attribute and len(segments) > 1:
+            segments = segments[:-1]
+        *holder_segments, attribute = segments
         reject_unaddressable_name(attribute)
         holder = self.render_access(read.base.expression, holder_segments)
         return f"({attribute!r} {operator} {holder})"
@@ -1091,7 +1095,7 @@ def _reintroduced_keys(
     if not post_group or query is None:
         return {}
 
-    return query.computed_columns.by_expression
+    return query.computed_group_keys
 
 
 def _nested_name(name: str, index: int) -> str:

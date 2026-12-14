@@ -65,6 +65,12 @@ live.close()                  # closes every open dataset
 A `Reference`'s `ref_key` is the attribute that holds the referenced tuple, not the foreign-key column:
 in `join_graph`, the column `b_r_id` has the `ref_key` `renamed`.
 
+`build_dbf` stores the key of each tuple twice: as the key in its relation, and as the key attribute of the tuple
+(`dbf.title[7].id == 7`). The FDM does not keep the two equal; the datasets do, and the transpiler relies on it.
+It reads the value of a foreign key as the key attribute of the referenced tuple (`movie_id.id`),
+and `SELECT t.id` reads the same attribute.
+The exception is a key column that is a foreign key with a `ref_key` of its own name: it holds the referenced tuple.
+
 `execute_sql` raises DuckDB's own errors.
 After `open()`, the connection reaches no file or URL, not even DuckDB's temp folder `.tmp`:
 `FROM "data.csv"` raises a `duckdb.PermissionException`.

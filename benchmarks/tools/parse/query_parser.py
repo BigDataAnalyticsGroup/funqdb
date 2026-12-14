@@ -20,6 +20,8 @@
 
 """Reads a SELECT, as the optimizer normalized it, into a `Query` of the IR."""
 
+from dataclasses import replace
+
 from sqlglot import Expr, exp
 
 from benchmarks.datasets.schema import Schema
@@ -29,10 +31,8 @@ from benchmarks.tools.limitations import Limitation, UnsupportedSql
 from benchmarks.tools.parse.cte import CteDefinition
 from benchmarks.tools.parse.expression_parser import (
     parse_aggregate_expression,
-    parse_operand,
     parse_value_expression,
     parse_where_expression,
-    reject_reference_value,
     resolve_column,
 )
 from benchmarks.tools.parse.join_tree_parser import (
@@ -158,7 +158,11 @@ def _parse_select_item(expression: Expr, alias: str, state: ParseState) -> Colum
 def _reject_partial_star(wildcard: Expr, query: Query) -> None:
     """Rejects a star of a query's result that reads more than the attributes of one root."""
     # EXISTS reads no outputs of its subquery, while IN reads the one output
-    if isinstance(wildcard.parent_select.parent, exp.Exists):
+    reader = wildcard.parent_select.parent
+    # SQL may wrap the subquery in further parentheses
+    while isinstance(reader, (exp.Subquery, exp.Paren)):
+        reader = reader.parent
+    if isinstance(reader, exp.Exists):
         return
 
     alias = wildcard.table if isinstance(wildcard, exp.Column) else ""
@@ -237,7 +241,6 @@ def _parse_distinct(ast: Expr, query: Query) -> None:
         # a correlated column is one value per evaluation of this query
         if query.owner_of(column) is not query:
             continue
-        reject_reference_value(column)
         query.group_keys.append(column)
 
 
@@ -253,11 +256,12 @@ def _parse_group_by(
     for expression in group_node.expressions:
         if isinstance(expression, exp.Column):
             column = resolve_column(expression, state)
-            reject_reference_value(column)
             state.query.group_keys.append(column)
             continue
 
-        computed_column = parse_operand(expression, state, aggregation_level=False)
+        computed_column = parse_value_expression(
+            expression, state, aggregation_level=False
+        )
         key = state.query.computed_columns.column_for(computed_column)
         state.query.group_keys.append(key)
 
@@ -297,6 +301,8 @@ def _parse_order_by(
     if order_node is None:
         return
 
+    # the order keys of a grouped query read its groups
+    state = replace(state, post_group=state.query.is_grouped)
     for ordered in order_node.expressions:
         descending = bool(ordered.args.get("desc"))
         key = _parse_order_key(ordered.this, state)
@@ -310,12 +316,10 @@ def _parse_order_key(
     """The value `key` orders by; a column may name an output."""
     if isinstance(key, exp.Column):
         resolved = resolve_column(key, state)
-        column = state.query.lookup_output_column(resolved)
-        reject_reference_value(column)
-        return column
+        return state.query.lookup_output_column(resolved)
 
     aggregated = _contains_aggregate(key)
-    return parse_operand(key, state, aggregation_level=aggregated)
+    return parse_value_expression(key, state, aggregation_level=aggregated)
 
 
 def _parse_having(
@@ -333,8 +337,10 @@ def _parse_having(
         )
 
     aggregated = _contains_aggregate(having_node.this)
+    # HAVING reads the groups; a subquery in it gets its own state
+    group_state = replace(state, post_group=True)
     expression = parse_where_expression(
-        having_node.this, state, aggregation_level=aggregated
+        having_node.this, group_state, aggregation_level=aggregated
     )
     state.query.having_condition = expression
 
@@ -388,8 +394,18 @@ def _parse_definition(
         raise UnsupportedSql(
             Limitation.SET_OPERATION, f"Unsupported {ast.key.upper()}."
         )
+    if isinstance(ast, exp.Values):
+        raise UnsupportedSql(
+            Limitation.UNSUPPORTED_EXPRESSION,
+            f"Unsupported {ast.sql()} as a query: VALUES translates only as the "
+            "rows of an INSERT.",
+        )
     if not isinstance(ast, exp.Select):
-        raise UnsupportedSql(Limitation.NO_FROM, "Select not found.")
+        raise UnsupportedSql(
+            Limitation.DIALECT_SPECIFIC,
+            f"Unsupported {ast.key.upper()} as a query: ISO SQL defines a CTE by a "
+            "query only.",
+        )
 
     # a copied CTE condition has no parent, so `reserved` adds the statement's aliases
     statement_aliases = aliases(ast)

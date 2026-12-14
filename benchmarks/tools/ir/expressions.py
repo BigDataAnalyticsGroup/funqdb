@@ -397,16 +397,26 @@ class IntervalExpression(Expression):
 @dataclass(frozen=True)
 class Column(Expression):
     """The attribute `name` at the end of `path`; without a path the output `name`,
-    with an empty `name` the tuple at the end of `path` (see `tuple_at`)."""
+    with an empty `name` the tuple at the end of `path` (see `tuple_at`),
+    with a `key_attribute` it reads that attribute of the tuple the reference `name` leads to.
+    """
 
     path: Path | None
     name: str
     is_reference_column: bool = False
+    key_attribute: str = ""
 
     @classmethod
     def tuple_at(cls, path: Path) -> Column:
         """The tuple at the end of `path` itself, as a column without a name."""
         return cls(path, "")
+
+    def as_reference(self) -> Column:
+        """The reference that this key value is read along; any other column itself."""
+        if not self.key_attribute:
+            return self
+
+        return Column(self.path, self.name, is_reference_column=True)
 
     def segments(self, joined: bool) -> list[str]:
         """The attribute names reading this column; see `Path.segments`."""
@@ -416,6 +426,8 @@ class Column(Expression):
         segments = self.path.segments(joined)
         if self.name:
             segments.append(self.name)
+        if self.key_attribute:
+            segments.append(self.key_attribute)
         return segments
 
     def _operand_columns(self, replaced: dict[Expression, Column]) -> Iterator[Column]:

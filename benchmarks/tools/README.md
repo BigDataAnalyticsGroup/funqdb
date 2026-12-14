@@ -160,7 +160,7 @@ The parser reads a `Schema` from `benchmarks.datasets`. It has three parts:
 | Part           | Needed for                                                       | Without it                                                                                                                                                                                                |
 |----------------|------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `references`   | Optional. Reading a foreign key as a reference, and join edges.  | The column is a plain value: its equality stays a filter, and both aliases stay roots.                                                                                                                    |
-| `primary_keys` | Required for INSERT, and for the target table of each reference. | INSERT raises `TABLE_WITHOUT_PRIMARY_KEY`, and a join along the reference raises `FOREIGN_KEY_TO_NON_KEY`. UPDATE does not protect the key.                                                               |
+| `primary_keys` | Required for INSERT, and for the target table of each reference. | INSERT raises `TABLE_WITHOUT_PRIMARY_KEY`. A join along the reference, or a read of its value, raises `FOREIGN_KEY_AS_VALUE`. UPDATE does not protect the key.                                            |
 | `columns`      | Optional. SQL types, star expansion and unqualified columns.     | Every type is unknown and trusted, so no type check refuses it. A star stays unexpanded, an unqualified column of several tables raises `OptimizeError`, and INSERT and UPDATE do not check column names. |
 
 A dataset without a reference database has empty `columns`.
@@ -222,11 +222,16 @@ An expression that a query uses twice gets one column.
 | Subqueries | `ExistsExpression`, `InSubqueryExpression`, `SubqueryExpression`: each holds a `Query`.                             |
 | References | `TupleIdentityExpression`: two reads lead to one tuple. `ReferencedTupleExpression`: the tuple a written key names. |
 
-A foreign key is no value in the IR. A `Column` with `is_reference_column` reads the reference under its `ref_key`,
-and two references into one table compare by the tuple they lead to (`is`, not `==`); the parser rejects
-an equality of references into different tables.
-A foreign key compared with the key of its target table, for example in a correlated subquery,
-becomes a `TupleIdentityExpression` with the tuple of that key.
+A foreign key is a key value in the IR: `resolve_column` gives a `Column` with a `key_attribute`, which reads the
+key of the tuple under the reference's `ref_key` (`movie_id` → `movie_id.id`).
+Four uses take the reference itself (`Column.as_reference`, a `Column` with `is_reference_column`):
+two foreign keys into one table compare by the tuple they lead to (`is`, not `==`), also in an IN list;
+a foreign key compared with the key of its target table, for example in a correlated subquery,
+becomes a `TupleIdentityExpression` with the tuple of that key; `IS NULL` tests the reference; `COUNT(fk)` counts it.
+A group holds the key values of its group keys, but neither references nor the grouped tuples. So the first three
+uses keep the key value where a group is read: in HAVING and in ORDER BY of a grouped query
+(`ParseState.post_group`), and in a subquery that reads a group key of its enclosing query. A computed group key
+that HAVING or ORDER BY repeats is read as GROUP BY read it, so that the renderer finds it again.
 
 Names, such as output names, INSERT columns and LIKE patterns, reach the IR as written.
 The renderer writes each one with `repr()`, so that no name becomes code.
@@ -383,7 +388,8 @@ The limitations are categorized as:
 - `rejected`: SQL that is specifically rejected by the transpiler and is not intended to be transpiled.
 - `limitation (transpiler)`: SQL that the transpiler cannot translate
   due to limitations in its implementation or design.
-- `limitation (fql)`: SQL that cannot be expressed in FQL due to limitations in FQL or the functional data model itself.
+- `limitation (fql)`: SQL that FQL cannot express, or cannot run in acceptable time,
+  due to limitations in FQL or the functional data model itself.
 
 The parser assumes SQL that a database accepts; it does not look for every invalid statement.
 Invalid SQL that it meets is catalogued, or raises `ValueError` or, for a name that does not resolve,
