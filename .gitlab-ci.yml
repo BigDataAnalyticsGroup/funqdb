@@ -34,6 +34,12 @@ pytest:
   stage: test
   tags:
     - test
+  variables:
+    # coverage.py counts lines through `sys.monitoring` (Python >= 3.12): Python
+    # reports each line once instead of on every run of it, which about halves
+    # the test time. Same lines measured; it cannot measure branches before
+    # Python 3.14, which this project does not measure.
+    COVERAGE_CORE: sysmon
   script:
     # Install exactly what uv.lock pins (--frozen never re-resolves)
     - uv sync --frozen
