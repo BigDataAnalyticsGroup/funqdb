@@ -219,7 +219,8 @@ class Limitation(Enum):
     UNSUPPORTED_EXPRESSION = (
         _TRANSPILER,
         "The SQL-92 expression kind is not translated (COALESCE, NULLIF, UPPER, "
-        "TRIM, CHAR_LENGTH, POSITION, CURRENT_DATE, ANY / ALL, row values, …).",
+        "TRIM, CHAR_LENGTH, BIT_LENGTH, POSITION, CURRENT_DATE, ANY / ALL, row "
+        "values, …).",
     )
     CTE_NOT_INLINABLE = (
         _TRANSPILER,
@@ -347,7 +348,8 @@ class Limitation(Enum):
     )
     NULL_ORDERING = (
         _FQL,
-        "DuckDB sorts NULLs last, while rank_by raises on an unmapped ordering key.",
+        "The reference SQL sorts NULL as the lowest value (first for an ascending "
+        "key), while rank_by raises on an unmapped ordering key.",
     )
     NULL_LITERAL_COMPARISON = (
         _FQL,

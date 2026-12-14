@@ -265,6 +265,89 @@ def test_run_script_fails_parse_ir_for_sql_the_parser_refuses(
     assert result.limitation is None  # invalid SQL, not a limitation
 
 
+def test_run_script_fails_parse_ir_for_a_quantified_comparison() -> None:
+    """`= ANY (subquery)` passes the baseline and the type checks on `movies`, then
+    stops as open work."""
+    sql = (
+        "SELECT t.id FROM title AS t WHERE t.production_year = "
+        "ANY (SELECT a.production_year FROM aka_title AS a)"
+    )  # valid SQL-92 over two INT columns
+    movies = DATASETS["movies"].open()  # the dataset the catalog cases run on
+
+    result = run_script(sql, movies)  # stops at the parser
+    movies.close()  # the test owns the dataset it opened
+
+    assert result.statuses[Stage.OPTIMIZE] is True  # no check refused two INT sides
+    assert result.statuses[Stage.PARSE_IR] is False  # no IR node reads ANY
+    assert result.limitation == "UNSUPPORTED_EXPRESSION"  # open work, not a dialect
+
+
+@pytest.mark.parametrize(
+    "quantified",
+    [
+        "> ANY ((SELECT a.production_year FROM aka_title AS a))",  # a quantifier
+        "> ALL ((SELECT a.production_year FROM aka_title AS a))",  # read as a function
+        "= SOME ((SELECT a.production_year FROM aka_title AS a))",  # the same
+        "= ANY (VALUES (1999), (2003))",  # a subquery that is a VALUES table
+        "> ALL ((VALUES (1999)))",  # the same, read as a function
+    ],
+)
+def test_run_script_labels_a_quantifier_in_doubled_parentheses_as_open_work(
+    quantified: str,
+) -> None:
+    """DuckDB runs ANY, ALL and SOME over a subquery in doubled parentheses or over a
+    VALUES table, so all stop as open work, although sqlglot reads ALL and SOME as
+    functions in doubled parentheses."""
+    sql = f"SELECT t.id FROM title AS t WHERE t.production_year {quantified}"  # INTs
+    movies = DATASETS["movies"].open()  # the dataset the catalog cases run on
+
+    result = run_script(sql, movies)  # stops at the parser
+    movies.close()  # the test owns the dataset it opened
+
+    assert result.statuses[Stage.OPTIMIZE] is True  # valid SQL over two INT columns
+    assert result.statuses[Stage.PARSE_IR] is False  # no IR node reads a quantifier
+    assert result.limitation == "UNSUPPORTED_EXPRESSION"  # the same label for each
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "ANY (SELECT a.production_year FROM aka_title AS a) = t.production_year",
+        "t.production_year BETWEEN 1 AND ANY (SELECT a.id FROM aka_title AS a)",
+        "t.production_year = ANY (SELECT a.production_year, a.id FROM aka_title AS a)",
+        "(t.production_year, t.id) = ANY (SELECT a.id FROM aka_title AS a)",
+        "t.production_year = ANY (VALUES (1999, 1), (2003, 2))",
+    ],
+)
+def test_run_script_rejects_a_quantifier_DuckDB_refuses(condition: str) -> None:
+    """A quantifier left of its comparison, outside a comparison or over another number
+    of columns than its left side has is SQL that DuckDB refuses, so it is rejected
+    and no open work."""
+    sql = f"SELECT t.id FROM title AS t WHERE {condition}"  # invalid in SQL-92 too
+    movies = DATASETS["movies"].open()  # the dataset the catalog cases run on
+
+    result = run_script(sql, movies)  # stops at the baseline check
+    movies.close()  # the test owns the dataset it opened
+
+    assert result.statuses[Stage.OPTIMIZE] is False  # the baseline refused it
+    assert result.limitation == "DIALECT_SPECIFIC"  # rejected, not open work
+
+
+def test_run_script_labels_a_quantified_row_comparison_as_open_work() -> None:
+    """A row of two values compared with ANY over a subquery of two columns is SQL-92
+    that DuckDB runs, so it passes the baseline and stops as open work."""
+    sql = (
+        "SELECT t.id FROM title AS t WHERE (t.production_year, t.id) = "
+        "ANY (SELECT a.production_year, a.id FROM aka_title AS a)"
+    )  # two values on each side
+    movies = DATASETS["movies"].open()  # the dataset the catalog cases run on
+
+    result = run_script(sql, movies)  # stops after the baseline check
+    movies.close()  # the test owns the dataset it opened
+
+    assert result.limitation == "UNSUPPORTED_EXPRESSION"  # open work, not rejected
+
+
 def test_run_script_fails_optimize_for_sql_outside_the_baseline(
     one_title: LoadedDataset,
 ) -> None:

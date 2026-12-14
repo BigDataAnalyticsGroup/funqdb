@@ -20,6 +20,7 @@
 """The registry of every dataset, and the open datasets in use."""
 
 from benchmarks.datasets.dataset import Dataset, DatasetDefinition
+from benchmarks.datasets.events.events_dataset import EVENTS
 from benchmarks.datasets.job.job_dataset import JOB_DATASETS
 from benchmarks.datasets.join_graph.join_graph_dataset import JOIN_GRAPH
 from benchmarks.datasets.movies.movies_dataset import MOVIES
@@ -36,6 +37,7 @@ DATASETS: dict[str, DatasetDefinition] = {
         *JOB_DATASETS,
         TPCH,
         SPECIAL_NAMES,
+        EVENTS,
         NO_TABLES,
         JOIN_GRAPH,
     )

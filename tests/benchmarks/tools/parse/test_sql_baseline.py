@@ -218,6 +218,19 @@ def test_reject_non_baseline_sql_rejects_sql_outside_the_baseline_as_dialect_spe
         "SELECT DISTINCT a FROM t ORDER BY t.a",  # another spelling of the item
         "UPDATE t AS x SET a = 1",  # SQL-92 names a written table without alias
         "INSERT INTO t AS x (a) VALUES (1)",  # the same for INSERT's target
+        "SELECT a FROM t WHERE a = ANY (1, 2)",  # SQL-92's ANY needs a subquery
+        "SELECT a FROM t WHERE a = ANY (b)",  # a column is no subquery either
+        "SELECT a FROM t WHERE a > ALL (1, 2)",  # sqlglot reads a function named ALL
+        "SELECT a FROM t WHERE a > ALL ((1))",  # the same with one argument
+        "SELECT a FROM t WHERE ANY (SELECT b FROM u) = a",  # left of the comparison
+        "SELECT a FROM t WHERE ALL (SELECT b FROM u) = a",  # the same for ALL
+        "SELECT a FROM t WHERE ALL ((SELECT b FROM u)) = a",  # and read as a function
+        "SELECT a FROM t WHERE a BETWEEN 1 AND ANY (SELECT b FROM u)",  # no comparison
+        "SELECT a FROM t WHERE a LIKE ANY (SELECT b FROM u)",  # nor is LIKE one
+        "SELECT a FROM t WHERE ANY (SELECT b FROM u)",  # nothing to compare with
+        "SELECT a FROM t WHERE a = ANY (SELECT b, c FROM u)",  # two columns
+        "SELECT a FROM t WHERE a > ALL (SELECT b, c FROM u)",  # the same for ALL
+        "SELECT a FROM t WHERE a = SOME ((SELECT b, c FROM u))",  # and for a function
     ],
 )
 def test_reject_non_baseline_sql_rejects_a_foreign_value_in_a_baseline_node(sql: str):
@@ -285,9 +298,14 @@ def test_reject_non_baseline_sql_admits_extensions_and_spellings_of_baseline_nod
         "SELECT COALESCE(a, b) AS c, NULLIF(a, b) AS n FROM t",  # SQL-92 functions
         "SELECT UPPER(a) AS u, LOWER(a) AS l, TRIM(LEADING 'x' FROM a) AS r FROM t",
         "SELECT CHAR_LENGTH(a) AS c, OCTET_LENGTH(a) AS o, POSITION('x' IN a) AS p FROM t",
+        "SELECT BIT_LENGTH(a) AS b FROM t",  # sqlglot's own node, no named function
         "SELECT CURRENT_DATE AS d, CURRENT_TIME AS t, CURRENT_TIMESTAMP AS s FROM t",
         "SELECT CURRENT_USER AS u, SESSION_USER AS s FROM t",
         "SELECT a FROM t WHERE a = ANY (SELECT b FROM u) AND a > ALL (SELECT b FROM u)",
+        "SELECT a FROM t WHERE a > ALL ((SELECT b FROM u))",  # sqlglot reads a function
+        "SELECT a FROM t WHERE a = SOME ((SELECT b FROM u))",  # the same for SOME
+        "SELECT a FROM t WHERE a > ANY ((SELECT b FROM u))",  # ANY stays a quantifier
+        "SELECT a FROM t WHERE a = ANY (SELECT b FROM u UNION SELECT c FROM v)",
         "SELECT a FROM t WHERE (a, b) = (1, 2) AND a LIKE 'x!%' ESCAPE '!'",
         "SELECT a COLLATE x AS c FROM t",  # a collation name
         "SELECT N'x' AS n FROM t",  # a national character literal

@@ -95,6 +95,15 @@ def filtered(condition: str) -> str:
             "t.id IN (SELECT y.name FROM t AS y)"
         ),  # the column a subquery selects
         filtered("t.id = (SELECT MAX(y.name) FROM t AS y)"),  # a scalar subquery
+        filtered(
+            "t.name = ANY (SELECT y.id FROM t AS y)"
+        ),  # the column ANY quantifies, as IN reads it
+        filtered("t.id > ALL (SELECT y.name FROM t AS y)"),  # the same for ALL
+        filtered("t.name = SOME (SELECT y.id FROM t AS y)"),  # SOME is ANY
+        filtered(
+            "t.id > ALL ((SELECT y.name FROM t AS y))"
+        ),  # doubled parentheses: sqlglot reads a function named ALL
+        filtered("t.name = SOME ((SELECT y.id FROM t AS y))"),  # the same for SOME
         selected("CASE t.id WHEN 'x' THEN 1 END"),  # a base value against its WHEN
         selected(
             "CASE WHEN t.ok THEN t.made ELSE t.shown END"
@@ -251,6 +260,17 @@ def test_reject_ill_typed_sql_rejects_an_interval_python_shifts_otherwise(value:
             "t.made + INTERVAL '1' DAY = t.made"
         ),  # a whole-day shift stays a date
         filtered("t.made IN (SELECT y.made - INTERVAL '1' DAY FROM t AS y)"),  # dates
+        filtered(
+            "t.id = ANY (SELECT y.id FROM t AS y)"
+        ),  # sqlglot types ANY (...) BOOLEAN; the check reads the INT column it selects
+        filtered("t.id > ALL (SELECT y.id FROM t AS y)"),  # the same for ALL
+        filtered(
+            "t.id = SOME (SELECT y.id FROM t AS y)"
+        ),  # SOME is another name of ANY
+        filtered(
+            "t.id > ALL ((SELECT y.id FROM t AS y))"
+        ),  # a function named ALL has no type; the check reads the INT column
+        filtered("t.id = SOME ((SELECT y.id FROM t AS y))"),  # the same for SOME
         selected("CASE t.id WHEN 1 THEN 'a' ELSE 'b' END"),  # one family per comparison
         selected("CASE WHEN t.ok THEN 1 END"),  # no base value to compare
         selected("t.made + INTERVAL '1' MONTH"),  # a date by a whole unit

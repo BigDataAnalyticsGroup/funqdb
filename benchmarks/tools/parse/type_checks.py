@@ -29,7 +29,7 @@ from sqlglot.dialects.dialect import DialectType
 
 from benchmarks.tools.ir.expressions import TIME_OF_DAY_PARTS, ExtractPart, IntervalUnit
 from benchmarks.tools.limitations import Limitation, UnsupportedSql
-from benchmarks.tools.parse.node_args import is_negative_literal
+from benchmarks.tools.parse.node_args import is_negative_literal, quantified_operand
 
 DATETIME_TYPES = frozenset(
     {
@@ -108,10 +108,13 @@ def _compares_decimal_with_float(column: Expr, value: Expr) -> bool:
 
 
 def _compared_operand(node: Expr) -> Expr:
-    """`node` without parentheses; for a subquery, the column it selects, as its SELECT has no type."""
-    if isinstance(node, exp.Subquery) and isinstance(node.this, exp.Select):
-        return node.this.selects[0].unalias()
-    return node.unnest()
+    """`node` without parentheses; for a subquery, also one that ANY / ALL quantifies, the column it selects, as its SELECT has no type."""
+    # sqlglot types ANY (...) and ALL (...) BOOLEAN, not as the column they select
+    quantified = quantified_operand(node)
+    operand = node.unnest() if quantified is None else quantified.unnest()
+    if isinstance(operand, exp.Select):
+        return operand.selects[0].unalias()
+    return operand
 
 
 def _check_comparison(comparison: Expr, dialect: DialectType) -> None:

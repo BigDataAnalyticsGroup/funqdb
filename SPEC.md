@@ -544,6 +544,9 @@ its subtypes unless a subtype entry explicitly says otherwise.
 - `[✅]` *Datasets for the transpiler: `special_names`, `no_tables`, `join_graph`*
   `special_names` holds one table `order details` whose names need quotes in SQL (`first name`) or are Python keywords (`class`), a column that shadows the FDM method `project`, a column `it's` with a quote in its name, a column `"quoted"` with double quotes in its name, and values that need escaping; SQL and FQL read the same rows. `no_tables` declares nothing. `join_graph` declares the tables `a` to `d` without data, with self-references, the cycle `a` <-> `b`, the diamond `a` -> `b` -> `d` / `a` -> `c` -> `d`, parallel edges and a renamed reference. Tests: `tests/benchmarks/datasets/special_names/test_special_names_dataset.py`, `tests/benchmarks/datasets/no_tables/test_no_tables_dataset.py`, `tests/benchmarks/datasets/join_graph/test_join_graph_dataset.py`.
 
+- `[✅]` *Dataset for the transpiler: `events`*
+  `events` holds one table `events(id, label, ts TIMESTAMP)` with 6 rows and no NULL, so that a case that reads a time of day can execute and match. SQL and FQL read the same `datetime` values, with the fraction of a second. Tests: `tests/benchmarks/datasets/events/test_events_dataset.py`.
+
 ---
 
 ## SQL transpiler

@@ -173,6 +173,18 @@ def computed(sql: str):
         ("t.year IS 5", Limitation.UNSUPPORTED_EXPRESSION),  # neither NULL nor a truth
         ("t.year IS (1)", Limitation.UNSUPPORTED_EXPRESSION),  # no literal at all
         ("t.year IN ()", Limitation.UNSUPPORTED_EXPRESSION),  # nothing to be in
+        (
+            "t.year = ANY (SELECT a.year FROM title AS a)",
+            Limitation.UNSUPPORTED_EXPRESSION,
+        ),  # valid SQL-92 that passes the type checks, but no IR node reads ANY
+        (
+            "t.year > ALL (SELECT a.year FROM title AS a)",
+            Limitation.UNSUPPORTED_EXPRESSION,
+        ),  # the same for ALL
+        (
+            "BIT_LENGTH(t.name) = 8",
+            Limitation.UNSUPPORTED_EXPRESSION,
+        ),  # SQL-92 like CHAR_LENGTH, and no IR node reads it either
         ("t.year = NULL", Limitation.NULL_LITERAL_COMPARISON),  # a plain comparison
         ("(NULL) <> t.year", Limitation.NULL_LITERAL_COMPARISON),  # in parentheses
         ("t.year BETWEEN NULL AND 2", Limitation.NULL_LITERAL_COMPARISON),  # a bound

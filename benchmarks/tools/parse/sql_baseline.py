@@ -33,7 +33,11 @@ from sqlglot.tokens import Tokenizer
 
 from benchmarks.tools.ir.expressions import ExtractPart, IntervalUnit
 from benchmarks.tools.limitations import Limitation, UnsupportedSql
-from benchmarks.tools.parse.node_args import arg_names, is_negative_literal
+from benchmarks.tools.parse.node_args import (
+    arg_names,
+    is_negative_literal,
+    quantified_operand,
+)
 
 # the dialect the transpiler reads SQL in: sqlglot's default
 SQL_READ_DIALECT: DialectType = None
@@ -129,6 +133,7 @@ _ALLOWED_ARGS: dict[type[Expr], tuple[str, ...]] = {
     exp.Upper: ("this",),
     exp.Lower: ("this",),
     exp.Length: ("this",),
+    exp.BitLength: ("this",),
     exp.StrPosition: ("this", "substr"),
     exp.Anonymous: ("this", "expressions"),
     exp.Coalesce: ("this", "expressions"),
@@ -174,6 +179,8 @@ _ALLOWED_ARGS: dict[type[Expr], tuple[str, ...]] = {
     exp.Boolean: ("this",),  # extension
 }
 
+# the comparisons whose right side SQL-92 lets ANY / ALL / SOME quantify
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 # SQL-92 orders, limits and binds CTEs only for the whole statement, never a subquery
 ROOT_ONLY_ARGS = frozenset({"with_", "order", "limit", "offset"})
 
@@ -188,7 +195,7 @@ _ALLOWED_ARG_VALUES: dict[type[Expr], dict[str, frozenset[str]]] = {
     exp.Interval: {"unit": _INTERVAL_UNITS},
     exp.IntervalSpan: {"this": _INTERVAL_UNITS, "expression": _INTERVAL_UNITS},
     exp.Trim: {"position": frozenset({"LEADING", "TRAILING", "BOTH"})},
-    exp.Anonymous: {"this": frozenset({"OCTET_LENGTH", "BIT_LENGTH"})},
+    exp.Anonymous: {"this": frozenset({"OCTET_LENGTH", "ALL", "SOME"})},
     exp.Create: {"kind": _OBJECT_KINDS},
     exp.Drop: {"kind": _OBJECT_KINDS},
     exp.Reference: {
@@ -447,9 +454,37 @@ def _is_baseline_substring(substring: exp.Substring) -> bool:
     return not is_negative_literal(start) and not is_negative_literal(length)
 
 
-def _takes_one_argument(function: exp.Anonymous) -> bool:
-    """True when `function` (OCTET_LENGTH, BIT_LENGTH) has one argument."""
-    return len(function.expressions) == 1
+def _is_baseline_function(function: exp.Anonymous) -> bool:
+    """True when `function` has one argument and is OCTET_LENGTH or a baseline quantifier, as sqlglot reads ALL and SOME in doubled parentheses as functions."""
+    if len(function.expressions) != 1:
+        return False
+    return quantified_operand(function) is None or _is_baseline_quantifier(function)
+
+
+def _is_baseline_quantifier(quantifier: exp.Any | exp.All | exp.Anonymous) -> bool:
+    """True when ANY / ALL / SOME is the right side of a comparison and ranges over a subquery with as many columns as the left side has values, as SQL-92 requires."""
+    is_right_side = (
+        isinstance(quantifier.parent, _COMPARISONS)
+        and quantifier.arg_key == "expression"
+    )
+    if not is_right_side:
+        return False
+
+    compared = quantifier.parent.this
+    values = len(compared.expressions) if isinstance(compared, exp.Tuple) else 1
+    return _column_count(quantified_operand(quantifier)) == values
+
+
+def _column_count(subquery: Expr) -> int | None:
+    """The number of columns of `subquery`, also of a VALUES table; `None` for what is no subquery."""
+    # `unnest`: the parentheses of a subquery, which SQL may double
+    table = subquery.unnest()
+    if isinstance(table, exp.Values):
+        first_row = table.expressions[0]
+        return len(first_row.expressions)
+    if isinstance(table, exp.Query):
+        return len(table.selects)
+    return None
 
 
 def _is_baseline_distinct(distinct: exp.Distinct) -> bool:
@@ -552,7 +587,9 @@ _VALUE_CHECKS: dict[type[Expr], Callable[[Expr], bool]] = {
     exp.Limit: _counts_whole_rows,
     exp.Offset: _counts_whole_rows,
     exp.Substring: _is_baseline_substring,
-    exp.Anonymous: _takes_one_argument,
+    exp.Anonymous: _is_baseline_function,
+    exp.Any: _is_baseline_quantifier,
+    exp.All: _is_baseline_quantifier,
     exp.Distinct: _is_baseline_distinct,
     exp.Select: _is_baseline_select,
     exp.Tuple: _is_baseline_tuple,

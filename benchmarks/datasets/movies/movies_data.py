@@ -881,6 +881,21 @@ MOVIES_DATA: dict[str, list[dict[str, Any]]] = {
             "series_years": None,
             "md5sum": None,
         },
+        # an episode of title 17: where.is_null_through_reference, join.nullable_reference_with_a_read_through_it
+        {
+            "id": 20,
+            "title": "Chestnut",
+            "imdb_index": None,
+            "kind_id": 4,
+            "production_year": 2016,
+            "imdb_id": None,
+            "phonetic_code": None,
+            "episode_of_id": 17,
+            "season_nr": 1,
+            "episode_nr": 2,
+            "series_years": None,
+            "md5sum": None,
+        },
     ],
     "aka_title": [
         {
@@ -950,6 +965,36 @@ MOVIES_DATA: dict[str, list[dict[str, Any]]] = {
             "episode_of_id": 5,
             "season_nr": None,
             "episode_nr": None,
+            "note": None,
+            "md5sum": None,
+        },
+        # movie_id and episode_of_id differ: where.foreign_key_inequality, join.diamond_two_hops_without_agreement
+        {
+            "id": 6,
+            "movie_id": 7,
+            "title": "Westworld (Subtitled)",
+            "imdb_index": None,
+            "kind_id": 2,
+            "production_year": 2016,
+            "phonetic_code": None,
+            "episode_of_id": 16,
+            "season_nr": None,
+            "episode_nr": None,
+            "note": None,
+            "md5sum": None,
+        },
+        # names title 17, which has episodes: join.correlated_foreign_key_equality, join.self_reference_key_collision
+        {
+            "id": 7,
+            "movie_id": 17,
+            "title": "Westworld: The Original",
+            "imdb_index": None,
+            "kind_id": 4,
+            "production_year": 2016,
+            "phonetic_code": None,
+            "episode_of_id": 7,
+            "season_nr": 1,
+            "episode_nr": 1,
             "note": None,
             "md5sum": None,
         },
@@ -1028,6 +1073,16 @@ MOVIES_DATA: dict[str, list[dict[str, Any]]] = {
             "note": "(2006) (USA)",
         },
         {"id": 13, "movie_id": 12, "company_id": 1, "company_type_id": 1, "note": None},
+        # an episode's company without note: join.reference_off_the_join_in_an_or
+        {"id": 14, "movie_id": 17, "company_id": 1, "company_type_id": 1, "note": None},
+        # a second company of an episode: join.three_tables_filter_on_last
+        {
+            "id": 15,
+            "movie_id": 17,
+            "company_id": 1,
+            "company_type_id": 2,
+            "note": "(2016) (USA) (TV)",
+        },
     ],
     "movie_info_idx": [
         {"id": 1, "movie_id": 1, "info_type_id": 1, "info": "8.7", "note": None},
@@ -1388,6 +1443,8 @@ MOVIES_DATA: dict[str, list[dict[str, Any]]] = {
             "note": None,
         },
         {"id": 10, "movie_id": 5, "info_type_id": 7, "info": "Sci-Fi", "note": None},
+        # the movie_info row of an episode: join.reference_off_the_join_in_an_or
+        {"id": 11, "movie_id": 17, "info_type_id": 1, "info": "8.9", "note": None},
     ],
     "movie_link": [
         {"id": 1, "movie_id": 1, "linked_movie_id": 2, "link_type_id": 2},

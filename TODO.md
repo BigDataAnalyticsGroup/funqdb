@@ -20,6 +20,20 @@
   sees one numeric family), e.g. `CASE WHEN t.ok THEN t.price ELSE t.ratio END > 0.1`. Python then holds a Decimal
   on some rows and a float on others: a comparison with a float literal is exact for the Decimal rows (as for the
   kept `t.price > t.ratio`), and `SUM` over it raises `TypeError`. Decide whether to reject it.
+- [ ] transpiler, type checks: a set operation under ANY / ALL / SOME or IN is not type-checked
+  (`type_checks._compared_operand` reads the column of a plain SELECT only).
+  `t.title = ANY (SELECT a.production_year FROM aka_title AS a UNION SELECT b.id FROM title AS b)` on `movies` stops
+  as `UNSUPPORTED_EXPRESSION`, and the same with IN is not rejected either, although DuckDB refuses both with a type
+  error. Check the column of each operand of the set operation. Found in the review of MR !127.
+  The baseline counts the columns of the first operand only, so `= ANY (SELECT a.x FROM a UNION SELECT b.x, b.y
+  FROM b)` counts as open work although DuckDB refuses it.
+- [ ] transpiler, baseline: `x = ANY (SELECT * FROM t)` stops as `UNSUPPORTED_EXPRESSION` although DuckDB refuses it
+  when `t` has several columns. `sql_baseline._is_baseline_quantifier` counts the selected items before the
+  optimizer expands `*`, so it cannot count the columns of a star. Found in the review of MR !127.
+- [ ] transpiler, ordering: `NULL_ORDERING` is documented but never raised. `SELECT t.id FROM title AS t ORDER BY
+  t.season_nr` on `movies` fails at execution (`FQLExecutionFailed: AttributeError`) without a limitation, as some
+  rows have no `season_nr`. Raise `NULL_ORDERING` for an ordering key that may be unmapped, or guard the key. Found
+  in the review of MR !127.
 - [ ] transpiler, pipeline: `_STAGE_FAILURES` (`benchmarks/tools/pipeline/run.py`) catches every `ValueError` as an
   expected stage failure, because the parser and the renderer refuse invalid SQL with a plain `ValueError`. So a
   programming error in either that raises a `ValueError` is recorded like refused SQL instead of reaching the

@@ -18,13 +18,16 @@
 #
 #
 
-"""How SQL names a sqlglot node's arguments, its conjuncts, and its sign."""
+"""How SQL names a sqlglot node's arguments, its conjuncts, its sign, and what it
+quantifies."""
 
+import pytest
 import sqlglot
 
 from benchmarks.tools.parse.node_args import (
     arg_names,
     is_negative_literal,
+    quantified_operand,
     sql_conjuncts,
 )
 
@@ -82,3 +85,37 @@ def test_sql_conjuncts_of_any_other_condition_is_the_condition():
     condition = sqlglot.parse_one("a OR b")  # no top-level AND
 
     assert sql_conjuncts(condition) == [condition]  # itself
+
+
+@pytest.mark.parametrize(
+    "quantifier",
+    [
+        "ANY (SELECT b FROM u)",  # sqlglot's own node for ANY
+        "SOME (SELECT b FROM u)",  # SOME is another name of ANY
+        "ALL (SELECT b FROM u)",  # sqlglot's own node for ALL
+        "ALL ((SELECT b FROM u))",  # doubled parentheses: a function named ALL
+        "SOME ((SELECT b FROM u))",  # the same for SOME
+    ],
+)
+def test_quantified_operand_is_the_subquery_of_a_quantifier(quantifier: str):
+    """ANY, ALL and SOME give their subquery, also where sqlglot reads a function."""
+    comparison = sqlglot.parse_one(f"a = {quantifier}")  # the quantifier on the right
+    operand = quantified_operand(comparison.expression)  # the member under test
+
+    assert operand is not None  # read as a quantifier in every spelling
+    assert operand.unnest().sql() == "SELECT b FROM u"  # the subquery it ranges over
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "OCTET_LENGTH(b)",  # a function of another name
+        "ALL (1, 2)",  # a function named ALL, but of two arguments
+        "(SELECT b FROM u)",  # a subquery that nothing quantifies
+    ],
+)
+def test_quantified_operand_is_none_for_any_other_node(value: str):
+    """A node that is no quantifier quantifies nothing."""
+    comparison = sqlglot.parse_one(f"a = {value}")  # the value on the right
+
+    assert quantified_operand(comparison.expression) is None  # no quantifier
