@@ -12,6 +12,19 @@
 - [ ] report page (`benchmarks/tools/report/report.html`): add a browser test (Playwright or jsdom)
   that loads a report with a case that contains markup and asserts that the page shows it as text.
   The page already has `data-testid` attributes for this test.
+- [ ] app page (`benchmarks/tools/app/index.html`): add a browser test (Playwright or jsdom)
+  that loads the page and asserts that each style selector starts on its `Config` default,
+  that a result that contains markup shows as text, and that edits during a running request
+  lead to one further request, for the latest input.
+  The page already has `data-testid` attributes for this test.
+- [ ] app server (`benchmarks/tools/app/server.py`): a script has no run-time limit. Runs are serialized, so one
+  script that runs for minutes blocks every later request. The request body is capped (`MAX_BODY_BYTES`), the
+  run time is not.
+- [ ] transpiler, rendering: a float literal too large for a double renders as a bare name. `SELECT t.title FROM
+  title t WHERE t.production_year = 1e999` (movies) renders `Eq('production_year', inf)`, and the FQL fails with
+  `NameError: name 'inf' is not defined`. Reject the literal, or render it as `float('inf')`.
+- [ ] transpiler, pipeline: a script without a statement (only `;` or only a comment) has SQL Parsing passed and
+  no other stage measured, so the app page shows "pipeline passed" for it although nothing ran.
 - [ ] transpiler, writes: `_reject_converted_value` (`benchmarks/tools/parse/statement_parser.py`) checks only the
   overall type of a written CASE. `UPDATE title SET price = year` is rejected (`LITERAL_TYPE_COERCION`), but
   `UPDATE title SET price = CASE WHEN ok THEN year ELSE price END` passes, as sqlglot widens the CASE to DOUBLE, and

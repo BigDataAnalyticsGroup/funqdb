@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<!--
+
+    This is funqDB, a query processing library and system built around FDM and FQL.
+
+    Copyright (C) 2026 Prof. Dr. Jens Dittrich, Saarland University
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as
+    published by the Free Software Foundation, either version 3 of the
+    License, or (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+
+-->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SQL Transpiler</title>
+    __SHARED_HEAD__
+
+    <style>
+        .toolbar-label {
+            font-size: 0.7rem;
+            font-weight: 600;
+            letter-spacing: .07em;
+            text-transform: uppercase;
+            color: var(--muted);
+        }
+        #dataset-note {
+            font-size: 0.78rem;
+            color: var(--muted);
+        }
+        /* Both toolbars stick as one block, so neither needs to know how tall
+           the other renders. */
+        .toolbar-stack {
+            position: sticky;
+            top: 0;
+            z-index: 90;
+            background: var(--bg);
+        }
+        .toolbar-stack .toolbar { position: static; }
+        .config-toolbar { gap: 18px; }
+        .config-option {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .config-option select { padding: 4px 8px; font-size: 0.78rem; }
+
+        .sql-input-wrap { max-height: none; position: relative; }
+        .sql-input-wrap:focus-within { border-color: var(--accent); }
+        .sql-input-wrap pre { min-height: 140px; }
+        .sql-input-wrap pre,
+        .sql-input-wrap pre code,
+        #sql-input {
+            white-space: pre-wrap !important;
+            word-break: break-word;
+        }
+        #sql-input {
+            position: absolute;
+            inset: 0;
+            padding: 14px 16px;
+            background: transparent;
+            border: none;
+            outline: none;
+            resize: none;
+            overflow: hidden;
+            color: transparent;
+            caret-color: var(--text);
+            font-family: var(--mono), serif;
+            font-size: 0.78rem; /* mirror the .sql-code-wrap pre metrics */
+            line-height: 1.6;
+        }
+        #sql-input::placeholder { color: var(--muted); }
+
+        /* Pipeline: one row per stage, status column on the left */
+        .pipeline {
+            padding: 24px 32px 48px;
+            display: grid;
+            grid-template-columns: 56px 1fr;
+            gap: 16px 20px;
+            align-items: start;
+        }
+        .p-status {
+            display: flex;
+            justify-content: center;
+        }
+        .p-content { min-width: 0; }
+        .pipeline.pending .p-status,
+        .pipeline.pending .p-out { opacity: .45; transition: opacity .15s; }
+
+        .stage-label {
+            font-size: 0.7rem;
+            font-weight: 600;
+            letter-spacing: .07em;
+            text-transform: uppercase;
+            color: var(--muted);
+            line-height: 22px; /* status icon height, keeps label and icon aligned */
+            display: inline-block;
+        }
+
+        .results-pair {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<header class="page-header">
+    <div class="header-left">
+        <h1>SQL Transpiler</h1>
+        <p>Transpile SQL to FQL</p>
+    </div>
+    <div class="header-right">
+        <div class="summary-pills" id="overall-pill" data-testid="summary"></div>
+        <button class="theme-toggle" id="themeToggle" data-testid="theme-toggle" type="button"
+                aria-label="Toggle light / dark theme" title="Toggle light / dark theme"></button>
+    </div>
+</header>
+
+<div class="toolbar-stack">
+    <div class="toolbar">
+        <label class="toolbar-label" for="dataset">Dataset</label>
+        <select id="dataset" data-testid="dataset" class="text-control"></select>
+        <span id="dataset-note" data-testid="dataset-note"></span>
+    </div>
+
+    <div class="toolbar config-toolbar" id="config-toolbar" data-testid="config-toolbar"></div>
+</div>
+
+<main class="pipeline" id="pipeline" data-testid="pipeline">
+    <div class="p-status"></div>
+    <div class="p-content">
+        <div class="sql-block">
+            <div class="sql-block-label">
+                Input SQL
+                <span class="lang-tag">SQL</span>
+            </div>
+            <div class="sql-code-wrap sql-input-wrap">
+                <pre aria-hidden="true"><code id="sql-highlight" data-testid="sql-highlight" class="language-sql"></code></pre>
+                <textarea id="sql-input" data-testid="sql-input" spellcheck="false"
+                          placeholder="SELECT t.title FROM title t"></textarea>
+            </div>
+        </div>
+    </div>
+
+    <div class="p-status" id="st-parse_sql" data-testid="status-parse_sql"></div>
+    <div class="p-content"><span class="stage-label" data-stage="parse_sql"></span></div>
+
+    <div class="p-status" id="st-optimize" data-testid="status-optimize"></div>
+    <div class="p-content p-out" id="out-optimized" data-testid="out-optimized"></div>
+
+    <div class="p-status" id="st-parse_ir" data-testid="status-parse_ir"></div>
+    <div class="p-content"><span class="stage-label" data-stage="parse_ir"></span></div>
+
+    <div class="p-status" id="st-render" data-testid="status-render"></div>
+    <div class="p-content p-out" id="out-fql" data-testid="out-fql"></div>
+
+    <div class="p-status" id="st-execute" data-testid="status-execute"></div>
+    <div class="p-content"><span class="stage-label" data-stage="execute"></span></div>
+
+    <div class="p-status" id="st-match" data-testid="status-match"></div>
+    <div class="p-content p-out" id="out-results" data-testid="out-results"></div>
+
+    <div class="p-status"></div>
+    <div class="p-content p-out" id="out-error" data-testid="out-error"></div>
+</main>
+
+<script>
+    // Dataset catalog and rendering options injected by Python
+    const DATASETS = __DATASETS_JSON__;
+    const OPTIONS = __OPTIONS_JSON__;
+    const DEFAULT_SETTINGS = __DEFAULT_SETTINGS_JSON__;
+
+    const input = document.getElementById('sql-input');
+    const inputHighlight = document.getElementById('sql-highlight');
+    const select = document.getElementById('dataset');
+    const note = document.getElementById('dataset-note');
+    const pipeline = document.getElementById('pipeline');
+    const overallPill = document.getElementById('overall-pill');
+    const configToolbar = document.getElementById('config-toolbar');
+
+    DATASETS.forEach(d => {
+        const option = document.createElement('option');
+        option.value = d.key;
+        option.textContent = d.key;
+        select.appendChild(option);
+    });
+
+    // Returns the catalog entry of the dataset the selector shows.
+    function selectedDataset() {
+        return DATASETS.find(d => d.key === select.value);
+    }
+
+    // Rendering configuration: one select per option, labelled by the options name.
+    // Returns the label of an option: its name with spaces for underscores.
+    function optionLabel(option) {
+        return option.replace(/_/g, ' ');
+    }
+
+    // Returns the label of a style: its name in lower case with spaces for underscores.
+    function styleLabel(style) {
+        return style.toLowerCase().replace(/_/g, ' ');
+    }
+
+    // Adds one labelled selector per option to the config toolbar; each starts on its default style.
+    function buildConfigControls() {
+        Object.entries(OPTIONS).forEach(([option, styles]) => {
+            const wrap = document.createElement('div');
+            wrap.className = 'config-option';
+
+            const label = document.createElement('label');
+            label.className = 'toolbar-label';
+            label.htmlFor = 'config-' + option;
+            label.textContent = optionLabel(option);
+
+            const optionSelect = document.createElement('select');
+            optionSelect.id = 'config-' + option;
+            optionSelect.dataset.testid = 'config-' + option;
+            optionSelect.className = 'text-control';
+            optionSelect.dataset.option = option;
+            styles.forEach(style => {
+                const styleOption = document.createElement('option');
+                styleOption.value = style;
+                styleOption.textContent = styleLabel(style);
+                styleOption.selected = style === DEFAULT_SETTINGS[option];
+                optionSelect.appendChild(styleOption);
+            });
+            // a style is only visible in the rendering, so re-transpile at once
+            optionSelect.addEventListener('change', transpile);
+
+            wrap.append(label, optionSelect);
+            configToolbar.appendChild(wrap);
+        });
+    }
+
+    // Returns the selected style of each option, by option, as the endpoint reads them.
+    function selectedSettings() {
+        return Object.fromEntries(
+            [...configToolbar.querySelectorAll('select')].map(s => [s.dataset.option, s.value])
+        );
+    }
+
+    // Returns the label of the stage with `key`.
+    function stepLabel(key) {
+        return STATUS_STEPS.find(step => step.key === key).label;
+    }
+
+    // The stage names come from the pipeline's stages, not from this page.
+    function fillStageLabels() {
+        document.querySelectorAll('.stage-label[data-stage]').forEach(span => {
+            span.textContent = stepLabel(span.dataset.stage);
+        });
+    }
+
+    // Returns the note beside the dataset selector: whether the dataset `d` has data to execute on.
+    function datasetNote(d) {
+        if (d.has_data) return 'data-backed - executes FQL and compares against the reference SQL database';
+        return 'schema only - transpiles without execution';
+    }
+
+    // Rendering
+    // Fills the pill in the header: the stage that failed, or that the pipeline passed (`record` null = empty).
+    function renderOverall(record) {
+        if (!record) {
+            overallPill.innerHTML = '';
+            return;
+        }
+        const failed = failedStepLabel(record.statuses);
+        overallPill.innerHTML = failed
+            ? `<div class="summary-pill fail"><span class="dot"></span>${escapeHtml(failed)} failed</div>`
+            : `<div class="summary-pill pass"><span class="dot"></span>pipeline passed</div>`;
+    }
+
+    // Fill each stage's status cell and the output field beside it (`record`
+    // null = idle: dash statuses and empty placeholder blocks).
+    function renderPipeline(record) {
+        STATUS_STEPS.forEach(step => {
+            document.getElementById('st-' + step.key).innerHTML =
+                statusIconHtml(record ? record.statuses[step.key] : null);
+        });
+        document.getElementById('out-optimized').innerHTML =
+            codeBlock('Optimized SQL', 'sql', record?.optimized_sql);
+        document.getElementById('out-fql').innerHTML =
+            codeBlock('FQL', 'python', record?.fql_pretty);
+        const results = record
+            ? resultBlock('FQL Result', record.fql_result) + resultBlock('SQL Result', record.sql_result)
+            : '';
+        document.getElementById('out-results').innerHTML = results
+            ? `<div class="results-pair">${results}</div>`
+            : `<span class="stage-label">${escapeHtml(stepLabel('match'))}</span>`;
+        document.getElementById('out-error').innerHTML = record
+            ? errorBlock(record.error, failedStepLabel(record.statuses))
+            : '';
+        renderOverall(record);
+        Prism.highlightAllUnder(pipeline);
+    }
+
+    // Live transpilation
+    // Each request bumps the sequence number, and so does emptying the input; a response is dropped when the
+    // number has moved on in the meantime.
+    let requestSeq = 0;
+    // At most one request runs at a time, as the server runs them one after the other anyway.
+    // An edit during a run only sets `resendWhenAnswered`; the answer then triggers one request for the latest input.
+    let inFlight = false;
+    let resendWhenAnswered = false;
+
+    // Sends the input to the endpoint and renders the answer; input of white space only shows the idle page.
+    async function transpile() {
+        const sql = input.value.trim();
+        if (!sql) {
+            requestSeq++;
+            pipeline.classList.remove('pending');
+            renderPipeline(null);
+            return;
+        }
+        pipeline.classList.add('pending');
+        if (inFlight) {
+            resendWhenAnswered = true;
+            return;
+        }
+        const seq = ++requestSeq;
+        inFlight = true;
+        let record;
+        let failure = null;
+        try {
+            const response = await fetch('/api/transpile', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({sql, dataset: select.value, settings: selectedSettings()}),
+            });
+            if (!response.ok) throw new Error(await response.text());
+            record = await response.json();
+        } catch (error) {
+            failure = error;
+        }
+        inFlight = false;
+        if (resendWhenAnswered) {
+            // the input changed during the run: this answer is stale
+            resendWhenAnswered = false;
+            transpile();
+            return;
+        }
+        if (seq !== requestSeq) return;
+        pipeline.classList.remove('pending');
+        if (failure !== null) {
+            renderPipeline(null);
+            document.getElementById('out-error').innerHTML = errorBlock(String(failure));
+            return;
+        }
+        renderPipeline(record);
+    }
+
+    // Returns a function that calls `fn` once no further call has come for `delayMs` milliseconds.
+    function debounce(fn, delayMs) {
+        let timer;
+        return () => {
+            clearTimeout(timer);
+            timer = setTimeout(fn, delayMs);
+        };
+    }
+
+    // Re-highlight the input mirror on every keystroke (a trailing newline needs a placeholder space,
+    // or the <pre> collapses it and the overlay drifts one line).
+    function updateInputHighlight() {
+        const value = input.value;
+        inputHighlight.textContent = value.endsWith('\n') ? value + ' ' : value;
+        Prism.highlightElement(inputHighlight);
+    }
+
+    const debounceTranspile = debounce(transpile, 100);
+    input.addEventListener('input', () => {
+        updateInputHighlight();
+        debounceTranspile();
+    });
+    select.addEventListener('change', () => {
+        note.textContent = datasetNote(selectedDataset());
+        transpile();
+    });
+
+    // Init
+    initThemeToggle();
+    buildConfigControls();
+    fillStageLabels();
+    note.textContent = datasetNote(selectedDataset());
+    updateInputHighlight();
+    renderPipeline(null);
+</script>
+</body>
+</html>

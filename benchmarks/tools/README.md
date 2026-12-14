@@ -1,7 +1,7 @@
 # Benchmark Tools
 
-This directory holds the SQL transpiler (`ir/`, `parse/`, `render/`, `sql/`, `pipeline/`, `limitations.py`)
-and the code that writes reports (`report/`, `shared/`).
+This directory holds the SQL transpiler (`ir/`, `parse/`, `render/`, `sql/`, `pipeline/`, `limitations.py`),
+its app (`app/`) and the code that writes reports (`report/`, `shared/`).
 See [report/README.md](report/README.md) for the reports. This file describes the transpiler.
 
 ## SQL Transpiler
@@ -12,11 +12,27 @@ It is not an SQL interface for funqDB.
 `pipeline/run.py` calls the stages below in order. On a dataset with data, it also runs the FQL and the SQL,
 and compares their rows (see [The pipeline](#the-pipeline)).
 
+### The app
+
+`app/server.py` is a local web page: type SQL, select a dataset and the `Config` styles,
+and see the result of each stage while you type. Start it from the repository root:
+
+```bash
+uv run python -m benchmarks.tools.app.server
+```
+
+Then open http://127.0.0.1:8000. The app listens only on `127.0.0.1`.
+It answers only its own page: a request under another `Host` than `127.0.0.1:8000` or `localhost:8000`,
+from another `Origin`, or with a body that is not `application/json` gets status 403.
+A script that writes changes only a copy of the dataset: the next run reads the original data again.
+
 
 ### Files
 
 | Path                              | Purpose                                                                         |
 |-----------------------------------|---------------------------------------------------------------------------------|
+| `app/server.py`                   | `TranspilerApp`, `TranspilerServer`: the local web app over `run_live_script`.  |
+| `app/index.html`                  | The page of the app.                                                            |
 | `pipeline/run.py`                 | `run_script`, `run_live_script`: run a script through all stages.               |
 | `pipeline/stages.py`              | `Stage`: the stages in order, and the status column of each.                    |
 | `pipeline/results.py`             | `StatementResult`, `ScriptResult`: the status and the output of each stage.     |

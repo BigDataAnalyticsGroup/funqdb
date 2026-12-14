@@ -4,7 +4,7 @@
 ---
 ## Context
 
-The benchmark work (JOB experiments, the SQL ↔ FQL transpiler on the `sql_transpiler` branch) runs a
+The benchmark work (JOB experiments, the SQL ↔ FQL transpiler in `benchmarks/tools/`) runs a
 pipeline over many inputs. Each run passes through several stages, e.g. "FQL Parsing" → "IR Building" →
 "SQL Rendering", and produces code (input, output, intermediates), optional expected output, and query
 results against SQLite and against an FDM database function.
@@ -15,7 +15,7 @@ prints.
 
 Constraints in play:
 - The tooling must not leak into `fdm/`, `fql/` or `store/`; it is benchmark infrastructure.
-- The transpiler app (separate branch) needs the same look and the same building blocks.
+- The transpiler app (`benchmarks/tools/app/`) needs the same look and the same building blocks.
 - A report must be easy to share: one file that opens in a browser, no server.
 - Benchmark output is also a regression record, so the raw data must stay machine-readable.
 
@@ -87,7 +87,7 @@ transpiler app can reuse the look and the helpers from `shared/`.
 
 ## Out of scope & deferred
 
-- The transpiler app itself (stays on `sql_transpiler`); this MR only provides the shared parts.
+- The transpiler app itself (now `benchmarks/tools/app/`); this MR only provides the shared parts.
 - Producers: wiring the JOB benchmark or the transpiler to emit `ReportCase`s.
 - Publishing reports from CI (e.g. as pipeline artifacts).
 - A browser test of the page (see `TODO.md`).
@@ -130,7 +130,7 @@ transpiler app can reuse the look and the helpers from `shared/`.
   files without SRI could run code in every report, and the page needed internet. Prism 1.30.0 from the
   CDN with SRI hashes still needed internet and gave no stable hash for Google Fonts.
 - **Fonts inlined as base64** — about 300-500 KB more in every report file; the page uses system fonts.
-- **Folding `shared/` into `report/`** — the transpiler app on another branch is a second consumer of
+- **Folding `shared/` into `report/`** — the transpiler app (`benchmarks/tools/app/`) is a second consumer of
   `shared/`.
 - **Only JSON (or only HTML)** — JSON alone is unreadable for humans at this volume; HTML alone loses the
   machine-readable record.
