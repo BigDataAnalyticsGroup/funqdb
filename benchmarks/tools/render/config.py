@@ -74,29 +74,26 @@ class AttributeAccess(Enum):
 class OperatorNaming(Enum):
     """What a rendered statement calls the operators that have two names:
 
-    WORDS    .where(...)  .project(...)  .rename(...)  aggregate(...)
-    SYMBOLS  .σ(...)      .π(...)        .ρ(...)       Γ(...)
+    WORDS    .where(...)  .project(...)  aggregate(...)
+    SYMBOLS  .σ(...)      .π(...)        Γ(...)
     """
 
     WORDS = (
         AttributeFunction.where.__name__,
         AttributeFunction.project.__name__,
-        AttributeFunction.rename.__name__,
         aggregate.__name__,
     )
     SYMBOLS = (
         AttributeFunction.𝛔.__name__,
         AttributeFunction.π.__name__,
-        AttributeFunction.ρ.__name__,
         𝜞.__name__,
     )
 
     def __init__(
-        self, filter_name: str, project_name: str, rename_name: str, aggregate_name: str
+        self, filter_name: str, project_name: str, aggregate_name: str
     ) -> None:
         self.filter_name = filter_name
         self.project_name = project_name
-        self.rename_name = rename_name
         self.aggregate_name = aggregate_name
 
 

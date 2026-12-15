@@ -255,9 +255,18 @@ class Limitation(Enum):
     )
     PROJECT_DROPS_COMPUTED_SOURCE = (
         _TRANSPILER,
-        "The rendered project() drops the source attributes a computed column "
-        "reads, so the column cannot be evaluated, or a definedness test reads them "
-        "as unmapped.",
+        "The rendered project() does not keep the source attributes a computed column "
+        "reads, so the column cannot be evaluated, a definedness test reads them as "
+        "unmapped, or the column reads another output stored under the name of a "
+        "source (`SELECT mc.movie_id AS id, mc.id * 2 AS n`).",
+    )
+    ATTRIBUTE_NAME_COLLISION = (
+        _TRANSPILER,
+        "The renderer gives each attribute of a grouped or aggregated tuple the "
+        "name the SQL implies and generates no other, so it refuses a name that two "
+        "of them share: an aggregate named like the attribute of a group key "
+        "(`SELECT t.production_year AS c, COUNT(*) AS production_year … GROUP BY "
+        "t.production_year`), or two group keys with one path.",
     )
     JOIN_ROWS_READ_ONLY = (
         _TRANSPILER,
@@ -278,13 +287,6 @@ class Limitation(Enum):
         "The rendered relation enforces no constraint but the primary key, and "
         "fills in no DEFAULT but NULL.",
     )
-    PROJECTED_NAME_COLLISION = (
-        _TRANSPILER,
-        "The renderer stores each column under its last path segment and does not yet "
-        "pass output names to project() as keywords, so it refuses two columns with the "
-        "same last segment (e.g. `t.id AS tid, mi.id AS mid`, or two foreign keys "
-        "whose targets both have the key `id`).",
-    )
 
     FOREIGN_KEY_AS_VALUE = (
         _TRANSPILER,
@@ -295,8 +297,8 @@ class Limitation(Enum):
     )
     PATH_SEPARATOR_NAME = (
         _FQL,
-        "FDM reads `__` inside a key as a path separator, so a name containing it "
-        "cannot be addressed.",
+        "FDM reads `__` or `.` inside a key as a path separator, so a name "
+        "containing either cannot be addressed.",
     )
     NON_TABLE_OBJECT = (
         _FQL,

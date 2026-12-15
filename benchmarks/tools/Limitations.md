@@ -89,11 +89,11 @@ piece of work:
 
 | Limitation                      | SQL                                                                                | How to implement                                                                                                                                                                                                                                             |
 |---------------------------------|------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `PROJECT_DROPS_COMPUTED_SOURCE` | a computed output whose source is not selected (TPC-H Q8)                          | Render the computed outputs as one `transform_items` in place of `add_computed` + `project()`.                                                                                                                                                               |
+| `PROJECT_DROPS_COMPUTED_SOURCE` | a computed output whose source is not selected (TPC-H Q8), or whose source name holds another output (`mc.movie_id AS id, mc.id * 2 AS n`) | Render the computed outputs as one `transform_items` in place of `add_computed` + `project()`.                                                                                                                                                               |
 | `JOIN_ROWS_READ_ONLY`           | a computed group key or aggregate argument over a join (TPC-H Q9)                  | Compute it with `transform_items` too: copy the row, add the value, freeze the copy.                                                                                                                                                                         |
 | `AGGREGATE_MIXED_WITH_COLUMN`   | a group key beside an aggregate in one expression (`t.production_year + COUNT(*)`) | Read the group key as a value of the grouped relation: after `key_to_value`, each group tuple holds it (`tf.production_year + tf._aggregate_0`). Projecting the result needs `transform_items`.                                                              |
+| `ATTRIBUTE_NAME_COLLISION`      | an aggregate named like the attribute of a group key (`t.production_year AS c, COUNT(*) AS production_year`), two group keys with one path (`GROUP BY mc.movie_id, t.id` over their join) | Give the colliding attribute a generated name, then name the output with a `project()` keyword (`project(…, c='production_year', production_year='_aggregate_0')`). |
 | `NON_LITERAL_LIMIT`             | `LIMIT (SELECT …)`                                                                 | The optimizer already folds constant expressions. Render the scalar subquery as `k`.                                                                                                                                                                         |
-| `PROJECTED_NAME_COLLISION`      | `t.id AS tid, mi.id AS mid`; two foreign keys whose targets both have the key `id` (`mc.movie_id, mc.company_id`), unless they are grouped by | Render each output name as a `project()` keyword (`project(rf, tid="t.id", mid="mi.id")`) with `_render_keyword_arguments`, so the rename step goes away. An output name with `.` cannot be a keyword: project it under a generated keyword, then rename it. |
 
 ### T4 Subqueries and derived relations: bind a relation once (`_cte0 = <fql>`), reference it by name
 
@@ -149,10 +149,10 @@ piece of work:
 
 ### F4 Data model
 
-| Limitation            | Why                                             |
-|-----------------------|-------------------------------------------------|
-| `PATH_SEPARATOR_NAME` | `__` inside a name is read as a path separator. |
-| `NON_TABLE_OBJECT`    | No FDM counterpart for views or schemas.        |
+| Limitation            | Why                                                                              |
+|-----------------------|----------------------------------------------------------------------------------|
+| `PATH_SEPARATOR_NAME` | `__` or `.` inside a name is read as a path separator (`a__b`, `AS "a.b"`).        |
+| `NON_TABLE_OBJECT`    | No FDM counterpart for views or schemas.                                         |
 
 ### F5 Evaluation
 

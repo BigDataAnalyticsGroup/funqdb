@@ -60,8 +60,6 @@
   attribute of the target on every read, so a foreign key into a table whose key is not one plain column is refused
   (`FOREIGN_KEY_AS_VALUE`) also where only the reference is needed: `COUNT(fk)`, `fk IS NULL`, a correlated
   `fk = key`. Resolve the key attribute only where the value is read. Found in the review of MR !126.
-- [ ] transpiler, grouping: `GROUP BY mc.movie_id, t.id` over the join `mc.movie_id = t.id` reads both keys as
-  `movie_id__id`, so `key_to_value` raises `duplicate name 'movie_id_id'` at execution, without a limitation.
 - [ ] transpiler, joins: a join over values only (`mc.movie_id = t.kind_id`, two foreign keys into different tables,
   or two plain columns) fails at execution with `NotImplementedError` and no limitation; raise
   `CARTESIAN_PRODUCT` for it when parsing.

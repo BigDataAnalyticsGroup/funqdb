@@ -30,7 +30,6 @@ from benchmarks.tools.pipeline.stages import Stage
 from tests.benchmarks.tools.framework.catalog_runner import assert_reaches
 from tests.benchmarks.tools.testcases.case import Case
 from tests.benchmarks.tools.testcases.job_cases import (
-    JOB_ROW_NAME_COLLISIONS,
     job_cases,
     job_count_cases,
     job_row_cases,
@@ -43,6 +42,8 @@ _MOVIES_FROM = "FROM title AS t, aka_title AS at WHERE at.movie_id = t.id"
 # a join on `movies` whose two outputs read columns of one name, as JOB 9a does
 _MOVIES_MIN_SQL = f"SELECT MIN(at.title) AS aka, MIN(t.title) AS movie {_MOVIES_FROM}"
 _MOVIES_ROW_SQL = f"SELECT at.title AS aka, t.title AS movie {_MOVIES_FROM}"
+# an output name FDM reads as a path, so FQL Rendering stops
+_MOVIES_PATH_NAME_SQL = 'SELECT t.title AS "a__b" FROM title AS t'
 
 
 def test_job_count_cases_replaces_only_the_select_list() -> None:
@@ -80,18 +81,6 @@ def test_job_row_cases_removes_only_the_min_calls() -> None:
     assert len(_JOB_ROW_CASES) == 113  # one row case per JOB query
 
 
-def test_job_row_cases_expects_the_collision_only_where_names_collide() -> None:
-    """A colliding row case stops at FQL Rendering; any other keeps its MIN query's stage."""
-    collision = (Stage.PARSE_IR, Limitation.PROJECTED_NAME_COLLISION)  # from 9a on
-    for case, row_case in zip(job_cases(), _JOB_ROW_CASES):  # pairs by position
-        unchanged = (case.reaches, case.expected_limitation)  # the MIN query's claim
-        collides = row_case.id in JOB_ROW_NAME_COLLISIONS  # e.g. 9a: two `name`s
-        expected = collision if collides else unchanged  # 33a-c collide first
-
-        assert (row_case.reaches, row_case.expected_limitation) == expected  # by case
-    assert len(JOB_ROW_NAME_COLLISIONS) == 29  # the variants project() collapses
-
-
 def test_job_row_cases_keeps_each_column_and_its_name() -> None:
     """JOB 9a selects two `name` columns, which its row case keeps under their names."""
     row_case = next(c for c in _JOB_ROW_CASES if c.id == "9a.sql")  # two `name`s
@@ -112,27 +101,18 @@ def test_job_row_cases_read_the_rows_duckdb_reads(
     """FQL reads the rows DuckDB reads, or stops at the stage the case expects."""
     _assert_matches_unless_it_stops_early(
         case, datasets
-    )  # the collisions and 33a-c stop
-
-
-@requires_job_data  # without .data_seeds nothing executes: skip, never pass unchecked
-@pytest.mark.parametrize("name", sorted(JOB_ROW_NAME_COLLISIONS))
-def test_job_row_cases_stop_at_the_name_collision(
-    name: str, datasets: LiveDatasets
-) -> None:
-    """A colliding row case stops for PROJECTED_NAME_COLLISION, not another reason."""
-    case = next(c for c in _JOB_ROW_CASES if c.id == name)  # the row case of `name`
-
-    _assert_stops_at_the_name_collision(case, datasets)  # at FQL Rendering
+    )  # 33a-c stop, the others match
 
 
 def test_assert_matches_unless_it_stops_early_fails_for_a_case_that_stops_before_its_stage(
     datasets: LiveDatasets,
 ) -> None:
-    """A case that claims FQL Rendering and stops at the name collision fails the check."""
-    case = Case("collision", _MOVIES_ROW_SQL, reaches=Stage.RENDER)  # one stage too far
+    """A case that claims FQL Rendering and stops at an unreadable name fails the check."""
+    case = Case(
+        "path", _MOVIES_PATH_NAME_SQL, reaches=Stage.RENDER
+    )  # one stage too far
 
-    with pytest.raises(AssertionError, match="PROJECTED_NAME_COLLISION"):  # its error
+    with pytest.raises(AssertionError, match="PATH_SEPARATOR_NAME"):  # its error
         _assert_matches_unless_it_stops_early(case, datasets)  # RENDER is not reached
 
 
@@ -158,31 +138,23 @@ def test_assert_matches_unless_it_stops_early_fails_for_a_case_that_stops_a_stag
         _assert_matches_unless_it_stops_early(case, datasets)  # only MATCH fails
 
 
-def test_assert_stops_at_the_name_collision_fails_for_a_case_that_renders(
+def test_assert_matches_unless_it_stops_early_passes_for_a_match_and_for_an_early_stop(
     datasets: LiveDatasets,
 ) -> None:
-    """A case that renders is no name collision."""
-    case = Case("renders", _MOVIES_MIN_SQL)  # the two MIN outputs have their own names
-
-    with pytest.raises(AssertionError):  # FQL Rendering passes
-        _assert_stops_at_the_name_collision(case, datasets)  # so the check fails
-
-
-def test_assert_matches_unless_it_stops_early_passes_for_a_match_and_for_a_name_collision(
-    datasets: LiveDatasets,
-) -> None:
-    """On `movies`, in the shape of JOB 9a: the MIN query matches, its row form collides."""
+    """On `movies`, in the shape of JOB 9a: the MIN query and its row form match; an
+    unreadable output name stops at FQL Rendering."""
     min_case = Case("min", _MOVIES_MIN_SQL)  # two MIN over columns named `title`
-    row_case = Case(
-        "rows",
-        _MOVIES_ROW_SQL,
+    row_case = Case("rows", _MOVIES_ROW_SQL)  # the two `title` columns themselves
+    path_case = Case(
+        "path",
+        _MOVIES_PATH_NAME_SQL,
         reaches=Stage.PARSE_IR,
-        expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
-    )  # as `job_row_cases` marks a colliding query
+        expected_limitation=Limitation.PATH_SEPARATOR_NAME,
+    )  # FQL Rendering rejects the name
 
     _assert_matches_unless_it_stops_early(min_case, datasets)  # reaches MATCH
-    _assert_matches_unless_it_stops_early(row_case, datasets)  # stops after PARSE_IR
-    _assert_stops_at_the_name_collision(row_case, datasets)  # and for this reason
+    _assert_matches_unless_it_stops_early(row_case, datasets)  # reaches MATCH, too
+    _assert_matches_unless_it_stops_early(path_case, datasets)  # stops after PARSE_IR
 
 
 def _assert_matches_unless_it_stops_early(case: Case, datasets: LiveDatasets) -> None:
@@ -193,13 +165,3 @@ def _assert_matches_unless_it_stops_early(case: Case, datasets: LiveDatasets) ->
     )  # SQL and FQL on the dataset of the case
 
     assert_reaches(case, result)  # as far as it claims, and no further
-
-
-def _assert_stops_at_the_name_collision(case: Case, datasets: LiveDatasets) -> None:
-    """`case` fails at FQL Rendering with PROJECTED_NAME_COLLISION."""
-    result = run_live_script(
-        datasets, case.dataset, case.sql, case.config
-    )  # stops at FQL Rendering
-
-    assert result.statuses[Stage.RENDER] is not True  # FQL Rendering fails
-    assert Limitation.PROJECTED_NAME_COLLISION.name in str(result.error)  # and why

@@ -40,40 +40,6 @@ JOB_TEST_DATASET = "job_seeds"
 _SELECT_LIST = re.compile(r"^SELECT\b.*?(?=^FROM\b)", re.DOTALL | re.MULTILINE)
 # a MIN over one column, the only aggregate a JOB SELECT list has
 _MIN_CALL = re.compile(r"\bMIN\(([^()]*)\)", re.IGNORECASE)
-# without MIN, these select two columns whose paths end in the same name, which
-# project() collapses; 33a-c collide before they reach ALIASED_RELATION
-JOB_ROW_NAME_COLLISIONS = {
-    "9a.sql",
-    "9b.sql",
-    "9c.sql",
-    "9d.sql",
-    "13a.sql",
-    "15d.sql",
-    "18a.sql",
-    "18b.sql",
-    "18c.sql",
-    "24a.sql",
-    "24b.sql",
-    "25a.sql",
-    "25b.sql",
-    "25c.sql",
-    "26a.sql",
-    "29a.sql",
-    "29b.sql",
-    "29c.sql",
-    "30a.sql",
-    "30b.sql",
-    "30c.sql",
-    "31a.sql",
-    "31b.sql",
-    "31c.sql",
-    "32a.sql",
-    "32b.sql",
-    "33a.sql",
-    "33b.sql",
-    "33c.sql",
-}
-
 requires_job_data = pytest.mark.skipif(
     not DATASETS[JOB_TEST_DATASET].has_data,
     reason="JOB data not generated: benchmarks/datasets/job/.data_seeds is "
@@ -120,19 +86,12 @@ def job_count_cases() -> list[Case]:
 
 def job_row_cases() -> list[Case]:
     """Every case of `job_cases` with each `MIN(column)` of its SELECT list replaced
-    by the column, so wrong values show, which a `MIN` hides; the cases in
-    `JOB_ROW_NAME_COLLISIONS` stop at FQL Rendering."""
+    by the column, so wrong values show, which a `MIN` hides."""
     cases = []
     for case in job_cases():
         select_list = _SELECT_LIST.search(case.sql).group()
         row_select_list = _MIN_CALL.sub(r"\1", select_list)
         row_sql = case.sql.replace(select_list, row_select_list, 1)
         row_case = replace(case, sql=row_sql)
-        if case.id in JOB_ROW_NAME_COLLISIONS:
-            row_case = replace(
-                row_case,
-                reaches=Stage.PARSE_IR,
-                expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
-            )
         cases.append(row_case)
     return cases

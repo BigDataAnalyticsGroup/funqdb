@@ -42,24 +42,21 @@ FEATURE_CASES: list[Case] = [
     # ------------------------------------------------------------------ #
     # SELECT
     # ------------------------------------------------------------------ #
-    # each foreign key reads as the key `id` of its target, so the outputs share the name `id`
+    # each foreign key reads as the key `id` of its target, stored under the column's name
     Case(
         "select.star",
         "SELECT * FROM title",
-        reaches=Stage.PARSE_IR,
-        expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
+        expected_fql="project(dbf.title, id='id', title='title', imdb_index='imdb_index', kind_id='kind_id.id', production_year='production_year', imdb_id='imdb_id', phonetic_code='phonetic_code', episode_of_id='episode_of_id.id', season_nr='season_nr', episode_nr='episode_nr', series_years='series_years', md5sum='md5sum').result",
     ),
     Case(
         "select.star_qualified",
         "SELECT title.* FROM title",
-        reaches=Stage.PARSE_IR,
-        expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
+        expected_fql="project(dbf.title, id='id', title='title', imdb_index='imdb_index', kind_id='kind_id.id', production_year='production_year', imdb_id='imdb_id', phonetic_code='phonetic_code', episode_of_id='episode_of_id.id', season_nr='season_nr', episode_nr='episode_nr', series_years='series_years', md5sum='md5sum').result",
     ),
     Case(
         "select.implicit",
         "FROM title",
-        reaches=Stage.PARSE_IR,
-        expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
+        expected_fql="project(dbf.title, id='id', title='title', imdb_index='imdb_index', kind_id='kind_id.id', production_year='production_year', imdb_id='imdb_id', phonetic_code='phonetic_code', episode_of_id='episode_of_id.id', season_nr='season_nr', episode_nr='episode_nr', series_years='series_years', md5sum='md5sum').result",
     ),
     Case(
         "select.star_without_schema",
@@ -113,12 +110,39 @@ FEATURE_CASES: list[Case] = [
     Case(
         "select.alias",
         "SELECT t.title AS movie FROM title t",
-        expected_fql="project(dbf.title, 'title').result.rename(title='movie')",
+        expected_fql="project(dbf.title, movie='title').result",
     ),
     Case(
         "select.aliases",
         "SELECT t.title AS movie, t.production_year AS yr FROM title t",
-        expected_fql="project(dbf.title, 'title', 'production_year').result.rename(title='movie', production_year='yr')",
+        expected_fql="project(dbf.title, movie='title', yr='production_year').result",
+    ),
+    Case(
+        "select.distinct.two_keys_with_one_path",
+        "SELECT DISTINCT at.movie_id AS a, t.id AS b FROM aka_title AS at, title AS t "
+        "WHERE at.movie_id = t.id",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.ATTRIBUTE_NAME_COLLISION,
+    ),
+    Case(
+        "select.swapped_aliases",
+        "SELECT t.id AS title, t.title AS id FROM title AS t",
+        expected_fql="project(dbf.title, title='id', id='title').result",
+    ),
+    Case(
+        "select.alias_python_keyword",
+        "SELECT t.title AS class FROM title AS t",
+        expected_fql="project(dbf.title, **{'class': 'title'}).result",
+    ),
+    Case(
+        "select.two_foreign_keys",
+        "SELECT mc.movie_id, mc.company_id FROM movie_companies AS mc",
+        expected_fql="project(dbf.movie_companies, movie_id='movie_id.id', company_id='company_id.id').result",
+    ),
+    Case(
+        "select.key_beside_foreign_key",
+        "SELECT mc.id, mc.movie_id FROM movie_companies AS mc",
+        expected_fql="project(dbf.movie_companies, id='id', movie_id='movie_id.id').result",
     ),
     Case(
         "select.alias_same_as_column",
@@ -140,6 +164,23 @@ FEATURE_CASES: list[Case] = [
         "SELECT t.production_year + 1 AS yr FROM title t",
         reaches=Stage.RENDER,
         expected_fql="project(dbf.title.add_computed_per_value('yr', lambda tf: tf.production_year + 1), 'yr').result",
+        expected_limitation=Limitation.PROJECT_DROPS_COMPUTED_SOURCE,
+    ),
+    # no code raises this limitation: project() stores movie_id under `id`, so `n` is
+    # computed from the movie id
+    Case(
+        "select.expr.source_renamed",
+        "SELECT mc.movie_id AS id, mc.id AS mid, mc.id * 2 AS n FROM movie_companies AS mc",
+        reaches=Stage.EXECUTE,
+        expected_fql="project(dbf.movie_companies.add_computed_per_value('n', lambda tf: tf.id * 2), id='movie_id.id', mid='id', n='n').result",
+        expected_limitation=Limitation.PROJECT_DROPS_COMPUTED_SOURCE,
+    ),
+    Case(
+        "select.expr.source_dropped_through_join",
+        "SELECT at.title AS a, t.title AS b, t.production_year - at.production_year AS d "
+        "FROM aka_title AS at, title AS t WHERE at.movie_id = t.id",
+        reaches=Stage.RENDER,
+        expected_fql="project(filter_values(dbf.aka_title, Exists('movie_id')).result.add_computed_per_value('d', lambda tf: tf.movie_id.production_year - tf.production_year), a='title', b='movie_id.title', d='d').result",
         expected_limitation=Limitation.PROJECT_DROPS_COMPUTED_SOURCE,
     ),
     Case(
@@ -211,7 +252,7 @@ FEATURE_CASES: list[Case] = [
         "select.distinct.ordered_limited",
         "SELECT DISTINCT t.production_year AS y FROM title t "
         "WHERE t.production_year < 2017 ORDER BY y DESC LIMIT 3",
-        expected_fql="project(subset(key_to_value(group_by_aggregate(filter_values(dbf.title, Lt('production_year', 2017)), 'production_year'), 'production_year'), ranking_key=lambda i: i.value.production_year, reverse=True, k=3), 'production_year').result.rename(production_year='y')",
+        expected_fql="project(subset(key_to_value(group_by_aggregate(filter_values(dbf.title, Lt('production_year', 2017)), 'production_year'), 'production_year'), ranking_key=lambda i: i.value.production_year, reverse=True, k=3), y='production_year').result",
     ),
     Case(
         "select.distinct.expression",
@@ -221,7 +262,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "select.distinct.joined",
         "SELECT DISTINCT kt.kind FROM title t JOIN kind_type kt ON t.kind_id = kt.id",
-        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind'), 'kind_id_kind'), 'kind_id_kind').result.rename(kind_id_kind='kind')",
+        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind'), 'kind_id_kind'), kind='kind_id_kind').result",
     ),
     Case(
         "select.distinct.grouped",
@@ -239,7 +280,7 @@ FEATURE_CASES: list[Case] = [
         "select.distinct.grouped_joined_key",
         "SELECT DISTINCT kt.kind AS k, COUNT(*) AS c FROM title t "
         "JOIN kind_type kt ON t.kind_id = kt.id GROUP BY kt.kind",
-        expected_fql="project(key_to_value(group_by_aggregate(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count()), 'kind_id_kind'), 'kind_id_kind', 'c'), ('kind_id_kind', 'c')), 'kind_id_kind', 'c').result.rename(kind_id_kind='k')",
+        expected_fql="project(key_to_value(group_by_aggregate(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count()), 'kind_id_kind'), 'kind_id_kind', 'c'), ('kind_id_kind', 'c')), k='kind_id_kind', c='c').result",
     ),
     # DISTINCT cannot change the rows: an ungrouped aggregate gives one row
     Case(
@@ -250,7 +291,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "select.distinct.repeated_column",
         "SELECT DISTINCT t.production_year AS a, t.production_year AS b FROM title t",
-        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'production_year'), 'production_year'), 'production_year').result.rename(production_year='a').add_computed_per_value('b', lambda tf: tf.a)",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'production_year'), 'production_year'), a='production_year').result.add_computed_per_value('b', lambda tf: tf.a)",
     ),
     Case(
         "select.distinct.grouped_having_ordered_limited",
@@ -290,7 +331,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "select.distinct.foreign_key",
         "SELECT DISTINCT t.kind_id FROM title t",
-        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'kind_id__id'), 'kind_id_id'), 'kind_id_id').result.rename(kind_id_id='kind_id')",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'kind_id__id'), 'kind_id_id'), kind_id='kind_id_id').result",
     ),
     Case(
         "select.subquery",
@@ -346,17 +387,17 @@ FEATURE_CASES: list[Case] = [
     Case(
         "select.repeated_column",
         "SELECT t.title AS a, t.title AS b FROM title t",
-        expected_fql="project(dbf.title, 'title').result.rename(title='a').add_computed_per_value('b', lambda tf: tf.a)",
+        expected_fql="project(dbf.title, a='title').result.add_computed_per_value('b', lambda tf: tf.a)",
     ),
     Case(
         "select.repeated_column_ordered",
         "SELECT t.title AS a, t.title AS b FROM title t ORDER BY b",
-        expected_fql="project(rank_by(dbf.title, ranking_key=lambda i: i.value.title), 'title').result.rename(title='a').add_computed_per_value('b', lambda tf: tf.a)",
+        expected_fql="project(rank_by(dbf.title, ranking_key=lambda i: i.value.title), a='title').result.add_computed_per_value('b', lambda tf: tf.a)",
     ),
     Case(
         "select.repeated_column_three_times",
         "SELECT t.id AS a, t.id AS b, t.id AS c FROM title t",
-        expected_fql="project(dbf.title, 'id').result.rename(id='a').add_computed_per_value('b', lambda tf: tf.a).add_computed_per_value('c', lambda tf: tf.a)",
+        expected_fql="project(dbf.title, a='id').result.add_computed_per_value('b', lambda tf: tf.a).add_computed_per_value('c', lambda tf: tf.a)",
     ),
     Case(
         "select.repeated_expression",
@@ -369,7 +410,7 @@ FEATURE_CASES: list[Case] = [
         "select.repeated_group_key_and_aggregate",
         "SELECT t.production_year AS a, t.production_year AS b, COUNT(*) AS n, "
         "COUNT(*) AS m FROM title t GROUP BY t.production_year",
-        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'production_year', n=Count()), 'production_year'), 'production_year', 'n').result.rename(production_year='a').add_computed_per_value('b', lambda tf: tf.a).add_computed_per_value('m', lambda tf: tf.n)",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'production_year', n=Count()), 'production_year'), a='production_year', n='n').result.add_computed_per_value('b', lambda tf: tf.a).add_computed_per_value('m', lambda tf: tf.n)",
     ),
     Case(
         "select.aggregate_named_before_selected",
@@ -380,7 +421,7 @@ FEATURE_CASES: list[Case] = [
         "select.group_key_named_before_selected",
         "SELECT MAX(t.production_year + 1) AS m, t.production_year + 1 AS n "
         "FROM title t GROUP BY t.production_year + 1",
-        expected_fql="project(key_to_value(group_by_aggregate(dbf.title.add_computed_per_value('_computed_0', lambda tf: tf.production_year + 1), '_computed_0', m=Max('_computed_0')), '_computed_0'), 'm', '_computed_0').result.rename(_computed_0='n')",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title.add_computed_per_value('_computed_0', lambda tf: tf.production_year + 1), '_computed_0', m=Max('_computed_0')), '_computed_0'), m='m', n='_computed_0').result",
     ),
     Case(
         "select.repeated_column_path_separator_name",
@@ -392,8 +433,7 @@ FEATURE_CASES: list[Case] = [
         "select.same_column_name_two_aliases",
         "SELECT t.id AS tid, mii.id AS mid FROM title AS t, movie_info_idx AS mii "
         "WHERE mii.movie_id = t.id",
-        reaches=Stage.PARSE_IR,
-        expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
+        expected_fql="project(filter_values(dbf.movie_info_idx, Exists('movie_id')), tid='movie_id.id', mid='id').result",
     ),
     # no code raises this limitation: project() drops the source of the value, so each
     # row reads True
@@ -755,7 +795,7 @@ FEATURE_CASES: list[Case] = [
         "agg.avg_grouped_through_join",
         "SELECT kt.kind, AVG(t.production_year) AS a FROM title t "
         "JOIN kind_type kt ON t.kind_id = kt.id GROUP BY kt.kind",
-        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', a=Avg('production_year')), 'kind_id_kind'), 'kind_id_kind', 'a').result.rename(kind_id_kind='kind')",
+        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', a=Avg('production_year')), 'kind_id_kind'), kind='kind_id_kind', a='a').result",
     ),
     # ------------------------------------------------------------------ #
     # WHERE - comparison & boolean operators
@@ -1599,7 +1639,7 @@ FEATURE_CASES: list[Case] = [
         "from.derived_table_renamed_column",
         "SELECT s.title FROM (SELECT t.production_year AS title FROM title t "
         "WHERE t.title LIKE 'The%') s",
-        expected_fql="project(filter_values(dbf.title, Like('title', 'The%')), 'production_year').result.rename(production_year='title')",
+        expected_fql="project(filter_values(dbf.title, Like('title', 'The%')), title='production_year').result",
     ),
     Case(
         "from.derived_table_joined",
@@ -2232,7 +2272,7 @@ FEATURE_CASES: list[Case] = [
         "WHERE ml.movie_id = t1.id AND ml.linked_movie_id = t2.id "
         "AND mc1.movie_id = t1.id AND mc2.movie_id = t2.id",
         reaches=Stage.RENDER,
-        expected_fql="project(join(DBF({'ml': dbf.movie_link, 't1': dbf.title, 't2': dbf.title, 'mc1': dbf.movie_companies, 'mc2': dbf.movie_companies})), 'ml.movie_id.title', 'ml.linked_movie_id.production_year').result.rename(title='first_movie', production_year='second_year')",
+        expected_fql="project(join(DBF({'ml': dbf.movie_link, 't1': dbf.title, 't2': dbf.title, 'mc1': dbf.movie_companies, 'mc2': dbf.movie_companies})), first_movie='ml.movie_id.title', second_year='ml.linked_movie_id.production_year').result",
         expected_limitation=Limitation.ALIASED_RELATION,
     ),
     Case(
@@ -2439,7 +2479,7 @@ FEATURE_CASES: list[Case] = [
         "SELECT x.title, t.production_year AS series_year FROM c x "
         "JOIN c y ON x.episode_of_id = y.id JOIN title t ON y.episode_of_id = t.id "
         "WHERE t.production_year > 1900",
-        expected_fql="project(filter_values(dbf.title, And(Gt('production_year', 2000), Gt('episode_of_id__production_year', 2000), Gt('episode_of_id__episode_of_id__production_year', 1900))), 'title', 'episode_of_id.episode_of_id.production_year').result.rename(production_year='series_year')",
+        expected_fql="project(filter_values(dbf.title, And(Gt('production_year', 2000), Gt('episode_of_id__production_year', 2000), Gt('episode_of_id__episode_of_id__production_year', 1900))), title='title', series_year='episode_of_id.episode_of_id.production_year').result",
     ),
     Case(
         "cte.over_cte_referenced_twice",
@@ -2448,7 +2488,7 @@ FEATURE_CASES: list[Case] = [
         "WHERE s.production_year < 2017) "
         "SELECT x.title, z.production_year AS series_year FROM b x JOIN b y "
         "ON x.episode_of_id = y.id JOIN a z ON y.episode_of_id = z.id",
-        expected_fql="project(filter_values(dbf.title, And(Gt('production_year', 1990), Lt('production_year', 2017), Gt('episode_of_id__production_year', 1990), Lt('episode_of_id__production_year', 2017), Gt('episode_of_id__episode_of_id__production_year', 1990))), 'title', 'episode_of_id.episode_of_id.production_year').result.rename(production_year='series_year')",
+        expected_fql="project(filter_values(dbf.title, And(Gt('production_year', 1990), Lt('production_year', 2017), Gt('episode_of_id__production_year', 1990), Lt('episode_of_id__production_year', 2017), Gt('episode_of_id__episode_of_id__production_year', 1990))), title='title', series_year='episode_of_id.episode_of_id.production_year').result",
     ),
     Case(
         "cte.subquery_declares_the_reading_alias",
@@ -2456,7 +2496,7 @@ FEATURE_CASES: list[Case] = [
         "WHERE x.title = t.title AND x.production_year > 2011)) "
         "SELECT x.title, y.production_year AS series_year FROM c x JOIN c y "
         "ON x.episode_of_id = y.id",
-        expected_fql="project(filter_values(filter_values(filter_values(dbf.title, lambda tf: filter_values(filter_values(dbf.title, lambda tf1: 'title' in tf and 'title' in tf1 and (tf.title == tf1.title)), Gt('production_year', 2011)).result), lambda tf: filter_values(filter_values(dbf.title, lambda tf1: 'title' in tf.episode_of_id and 'title' in tf1 and (tf.episode_of_id.title == tf1.title)), Gt('production_year', 2011)).result), Exists('episode_of_id')), 'title', 'episode_of_id.production_year').result.rename(production_year='series_year')",
+        expected_fql="project(filter_values(filter_values(filter_values(dbf.title, lambda tf: filter_values(filter_values(dbf.title, lambda tf1: 'title' in tf and 'title' in tf1 and (tf.title == tf1.title)), Gt('production_year', 2011)).result), lambda tf: filter_values(filter_values(dbf.title, lambda tf1: 'title' in tf.episode_of_id and 'title' in tf1 and (tf.episode_of_id.title == tf1.title)), Gt('production_year', 2011)).result), Exists('episode_of_id')), title='title', series_year='episode_of_id.production_year').result",
     ),
     # the EXISTS is true for each row; the case pins the alias names
     Case(
@@ -2488,14 +2528,14 @@ FEATURE_CASES: list[Case] = [
         "group.joined_key",
         "SELECT kt.kind, COUNT(t.id) AS c FROM title t "
         "JOIN kind_type kt ON t.kind_id = kt.id GROUP BY kt.kind",
-        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), 'kind_id_kind', 'c').result.rename(kind_id_kind='kind')",
+        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), kind='kind_id_kind', c='c').result",
     ),
     Case(
         "group.multiple_keys",
         "SELECT rt.role, t.title, COUNT(ci.id) AS c FROM cast_info ci "
         "JOIN role_type rt ON ci.role_id = rt.id JOIN title t ON ci.movie_id = t.id "
         "GROUP BY rt.role, t.title",
-        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.cast_info, And(Exists('role_id'), Exists('movie_id'))), 'role_id__role', 'movie_id__title', c=Count('id')), ('role_id_role', 'movie_id_title')), 'role_id_role', 'movie_id_title', 'c').result.rename(role_id_role='role', movie_id_title='title')",
+        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.cast_info, And(Exists('role_id'), Exists('movie_id'))), 'role_id__role', 'movie_id__title', c=Count('id')), ('role_id_role', 'movie_id_title')), role='role_id_role', title='movie_id_title', c='c').result",
     ),
     Case(
         "group.key_not_in_select",
@@ -2506,7 +2546,7 @@ FEATURE_CASES: list[Case] = [
         "group.only_key_in_select",
         "SELECT kt.kind FROM title t JOIN kind_type kt ON t.kind_id = kt.id "
         "GROUP BY kt.kind",
-        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind'), 'kind_id_kind'), 'kind_id_kind').result.rename(kind_id_kind='kind')",
+        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind'), 'kind_id_kind'), kind='kind_id_kind').result",
     ),
     Case(
         "group.multiple_aggregates",
@@ -2530,7 +2570,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "group.raw_foreign_key",
         "SELECT t.kind_id, COUNT(t.id) AS c FROM title t GROUP BY t.kind_id",
-        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'kind_id__id', c=Count('id')), 'kind_id_id'), 'kind_id_id', 'c').result.rename(kind_id_id='kind_id')",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'kind_id__id', c=Count('id')), 'kind_id_id'), kind_id='kind_id_id', c='c').result",
     ),
     Case(
         "group.parenthesized_foreign_key",
@@ -2598,10 +2638,51 @@ FEATURE_CASES: list[Case] = [
         expected_limitation=Limitation.DIALECT_SPECIFIC,
     ),
     Case(
+        "group.aggregate_named_like_group_key",
+        "SELECT t.production_year AS c, COUNT(*) AS production_year FROM title AS t "
+        "GROUP BY t.production_year",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.ATTRIBUTE_NAME_COLLISION,
+    ),
+    Case(
+        "group.aggregate_named_like_foreign_group_key",
+        "SELECT t.kind_id, COUNT(*) AS kind_id_id FROM title AS t GROUP BY t.kind_id",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.ATTRIBUTE_NAME_COLLISION,
+    ),
+    Case(
+        "group.aggregate_value_named_like_group_key",
+        "SELECT t.production_year AS c, COUNT(*) + 1 AS production_year FROM title AS t "
+        "GROUP BY t.production_year",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.ATTRIBUTE_NAME_COLLISION,
+    ),
+    Case(
+        "group.copy_named_like_foreign_group_key",
+        "SELECT t.kind_id AS a, t.kind_id AS kind_id_id, COUNT(*) AS n FROM title AS t "
+        "GROUP BY t.kind_id",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'kind_id__id', n=Count()), 'kind_id_id'), a='kind_id_id', n='n').result.add_computed_per_value('kind_id_id', lambda tf: tf.a)",
+    ),
+    Case(
+        "group.two_keys_with_one_path",
+        "SELECT t.id AS a, mc.movie_id AS b, COUNT(*) AS n "
+        "FROM movie_companies AS mc, title AS t WHERE mc.movie_id = t.id "
+        "GROUP BY t.id, mc.movie_id",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.ATTRIBUTE_NAME_COLLISION,
+    ),
+    Case(
+        "agg.copy_named_like_helper_aggregate",
+        'SELECT MAX(t.id) AS a, MAX(t.id) AS "_aggregate_0", MIN(t.id) + 1 AS d '
+        "FROM title AS t",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.ATTRIBUTE_NAME_COLLISION,
+    ),
+    Case(
         "group.aliased_key",
         "SELECT t.production_year AS yr, COUNT(*) AS c FROM title AS t "
         "GROUP BY t.production_year",
-        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'production_year', c=Count()), 'production_year'), 'production_year', 'c').result.rename(production_year='yr')",
+        expected_fql="project(key_to_value(group_by_aggregate(dbf.title, 'production_year', c=Count()), 'production_year'), yr='production_year', c='c').result",
     ),
     Case(
         "group.expression_through_reference",
@@ -2614,7 +2695,7 @@ FEATURE_CASES: list[Case] = [
         "group.two_keys_one_through_join",
         "SELECT kt.kind, t.production_year, COUNT(*) AS c FROM title t "
         "JOIN kind_type kt ON t.kind_id = kt.id GROUP BY kt.kind, t.production_year",
-        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', 'production_year', c=Count()), ('kind_id_kind', 'production_year')), 'kind_id_kind', 'production_year', 'c').result.rename(kind_id_kind='kind')",
+        expected_fql="project(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', 'production_year', c=Count()), ('kind_id_kind', 'production_year')), kind='kind_id_kind', production_year='production_year', c='c').result",
     ),
     Case(
         "group.two_keys_plain",
@@ -2685,7 +2766,7 @@ FEATURE_CASES: list[Case] = [
         "SELECT t.production_year, COUNT(*) AS c FROM movie_companies mc "
         "JOIN title t ON mc.movie_id = t.id GROUP BY t.production_year "
         "HAVING t.production_year + 1 > 2010",
-        expected_fql="project(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.movie_companies, Exists('movie_id')), 'movie_id__production_year', c=Count()), 'movie_id_production_year'), lambda tf: 'movie_id_production_year' in tf and tf.movie_id_production_year + 1 > 2010), 'movie_id_production_year', 'c').result.rename(movie_id_production_year='production_year')",
+        expected_fql="project(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.movie_companies, Exists('movie_id')), 'movie_id__production_year', c=Count()), 'movie_id_production_year'), lambda tf: 'movie_id_production_year' in tf and tf.movie_id_production_year + 1 > 2010), production_year='movie_id_production_year', c='c').result",
     ),
     Case(
         "having.and",
@@ -2723,7 +2804,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "order.select_alias",
         "SELECT t.title AS ttl FROM title AS t ORDER BY ttl",
-        expected_fql="project(rank_by(dbf.title, ranking_key=lambda i: i.value.title), 'title').result.rename(title='ttl')",
+        expected_fql="project(rank_by(dbf.title, ranking_key=lambda i: i.value.title), ttl='title').result",
     ),
     Case(
         "order.computed_select_alias",
@@ -2823,7 +2904,7 @@ FEATURE_CASES: list[Case] = [
         "order.output_name_after_group",
         "SELECT kt.kind, COUNT(*) AS c FROM title t "
         "JOIN kind_type kt ON t.kind_id = kt.id GROUP BY kt.kind ORDER BY kind DESC",
-        expected_fql="project(rank_by(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count()), 'kind_id_kind'), ranking_key=lambda i: i.value.kind_id_kind, reverse=True), 'kind_id_kind', 'c').result.rename(kind_id_kind='kind')",
+        expected_fql="project(rank_by(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count()), 'kind_id_kind'), ranking_key=lambda i: i.value.kind_id_kind, reverse=True), kind='kind_id_kind', c='c').result",
     ),
     Case(
         "order.computed_aggregation_alias",
@@ -2848,7 +2929,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "order.foreign_key_alias",
         "SELECT t.kind_id AS k FROM title t ORDER BY k",
-        expected_fql="project(rank_by(dbf.title, ranking_key=lambda i: i.value.kind_id.id), 'kind_id.id').result.rename(id='k')",
+        expected_fql="project(rank_by(dbf.title, ranking_key=lambda i: i.value.kind_id.id), k='kind_id.id').result",
     ),
     Case(
         "order.foreign_key_expression",
@@ -3024,7 +3105,7 @@ FEATURE_CASES: list[Case] = [
         "SELECT kt.kind, COUNT(t.id) AS c FROM title t JOIN kind_type kt "
         "ON t.kind_id = kt.id WHERE t.production_year >= 2000 GROUP BY kt.kind "
         "HAVING COUNT(t.id) >= 2",
-        expected_fql="project(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.title, And(Exists('kind_id'), Gte('production_year', 2000))), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), Gte('c', 2)), 'kind_id_kind', 'c').result.rename(kind_id_kind='kind')",
+        expected_fql="project(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.title, And(Exists('kind_id'), Gte('production_year', 2000))), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), Gte('c', 2)), kind='kind_id_kind', c='c').result",
     ),
     Case(
         "combo.where_order",
@@ -3044,7 +3125,7 @@ FEATURE_CASES: list[Case] = [
         "SELECT kt.kind, COUNT(t.id) AS c FROM title t JOIN kind_type kt "
         "ON t.kind_id = kt.id WHERE t.production_year >= 2012 GROUP BY kt.kind "
         "HAVING COUNT(t.id) >= 2 ORDER BY c, kt.kind LIMIT 1",
-        expected_fql="project(subset(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.title, And(Exists('kind_id'), Gte('production_year', 2012))), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), Gte('c', 2)), ranking_key=lambda i: (i.value.c, i.value.kind_id_kind), k=1), 'kind_id_kind', 'c').result.rename(kind_id_kind='kind')",
+        expected_fql="project(subset(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.title, And(Exists('kind_id'), Gte('production_year', 2012))), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), Gte('c', 2)), ranking_key=lambda i: (i.value.c, i.value.kind_id_kind), k=1), kind='kind_id_kind', c='c').result",
     ),
     Case(
         "combo.where_order_limit",
@@ -4609,7 +4690,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "names.rename_source",
         'SELECT "first name" AS name FROM "order details"',
-        expected_fql="project(dbf['order details'], 'first name').result.rename(**{'first name': 'name'})",
+        expected_fql="project(dbf['order details'], name='first name').result",
         dataset="special_names",
     ),
     Case(
@@ -4627,6 +4708,20 @@ FEATURE_CASES: list[Case] = [
         'INSERT INTO "new details" (id) VALUES (7); '
         'SELECT n.id FROM "new details" n; DROP TABLE "new details"',
         expected_fql="dbf['new details'] = RF({}, frozen=False)\ndbf['new details'][7] = TF({'id': 7}, frozen=False)\nproject(dbf['new details'], 'id').result\ndel dbf['new details']",
+        dataset="special_names",
+    ),
+    Case(
+        "names.keyword_between_mapped_outputs",
+        'SELECT o.id AS "order id", o."first name" AS given, o.class AS "the class" '
+        'FROM "order details" AS o',
+        expected_fql="project(dbf['order details'], **{'order id': 'id'}, given='first name', **{'the class': 'class'}).result",
+        dataset="special_names",
+    ),
+    Case(
+        "names.keyword_between_mapped_aggregates",
+        'SELECT COUNT(*) AS "total count", MIN(o.id) AS low, MAX(o.id) AS "top id" '
+        'FROM "order details" AS o',
+        expected_fql="aggregate(dbf['order details'], **{'total count': Count()}, low=Min('id'), **{'top id': Max('id')}).result",
         dataset="special_names",
     ),
     Case(
@@ -4659,7 +4754,15 @@ FEATURE_CASES: list[Case] = [
     Case(
         "names.rename_to_dotted_name",
         'SELECT t.title AS "a.b" FROM title t',
-        expected_fql="project(dbf.title, 'title').result.rename(title='a.b')",
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.PATH_SEPARATOR_NAME,
+    ),
+    Case(
+        "names.copy_to_dotted_name",
+        'SELECT o."first name", o."first name" AS "a.b" FROM "order details" AS o',
+        reaches=Stage.PARSE_IR,
+        expected_limitation=Limitation.PATH_SEPARATOR_NAME,
+        dataset="special_names",
     ),
     # valid SQL-92: the baseline refuses a name that sqlglot reads as a keyword
     Case(
@@ -4875,7 +4978,7 @@ FEATURE_CASES: list[Case] = [
         "config.predicate_form.structured_having_on_joined_key",
         "SELECT kt.kind, COUNT(t.id) AS c FROM title t JOIN kind_type kt "
         "ON t.kind_id = kt.id GROUP BY kt.kind HAVING kt.kind > 'f'",
-        expected_fql="project(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), Gt('kind_id_kind', 'f')), 'kind_id_kind', 'c').result.rename(kind_id_kind='kind')",
+        expected_fql="project(filter_values(key_to_value(group_by_aggregate(filter_values(dbf.title, Exists('kind_id')), 'kind_id__kind', c=Count('id')), 'kind_id_kind'), Gt('kind_id_kind', 'f')), kind='kind_id_kind', c='c').result",
         config=Config(predicate_form=PredicateForm.STRUCTURED),
     ),
     # Call chaining: OPERATOR, METHOD
@@ -4914,7 +5017,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "config.call_chaining.operator_without_an_operator_form",
         "SELECT t.title AS movie FROM title t",
-        expected_fql="project(dbf.title, 'title').result.rename(title='movie')",
+        expected_fql="project(dbf.title, movie='title').result",
         config=Config(call_chaining=CallChaining.OPERATOR),
     ),
     Case(
@@ -4944,14 +5047,14 @@ FEATURE_CASES: list[Case] = [
         "config.operator_naming.showcase.words",
         "SELECT t.title AS movie FROM title t "
         "WHERE t.production_year > (SELECT AVG(a.production_year) FROM title a)",
-        expected_fql="dbf.title.where(lambda i: 'production_year' in i.value and i.value.production_year > aggregate(dbf.title, _col_0=Avg('production_year')).result._col_0).project('title').rename(title='movie')",
+        expected_fql="dbf.title.where(lambda i: 'production_year' in i.value and i.value.production_year > aggregate(dbf.title, _col_0=Avg('production_year')).result._col_0).project(movie='title')",
         config=Config(call_chaining=CallChaining.METHOD),
     ),
     Case(
         "config.operator_naming.showcase.symbols",
         "SELECT t.title AS movie FROM title t "
         "WHERE t.production_year > (SELECT AVG(a.production_year) FROM title a)",
-        expected_fql="dbf.title.σ(lambda i: 'production_year' in i.value and i.value.production_year > Γ(dbf.title, _col_0=Avg('production_year')).result._col_0).π('title').ρ(title='movie')",
+        expected_fql="dbf.title.σ(lambda i: 'production_year' in i.value and i.value.production_year > Γ(dbf.title, _col_0=Avg('production_year')).result._col_0).π(movie='title')",
         config=Config(
             call_chaining=CallChaining.METHOD, operator_naming=OperatorNaming.SYMBOLS
         ),
@@ -4959,7 +5062,7 @@ FEATURE_CASES: list[Case] = [
     Case(
         "config.operator_naming.symbols",
         "SELECT t.title AS movie FROM title t WHERE t.production_year > 2010",
-        expected_fql="dbf.title.σ(Gt('production_year', 2010)).π('title').ρ(title='movie')",
+        expected_fql="dbf.title.σ(Gt('production_year', 2010)).π(movie='title')",
         config=Config(
             operator_naming=OperatorNaming.SYMBOLS, call_chaining=CallChaining.METHOD
         ),

@@ -218,7 +218,7 @@ def test_update_replaces_the_pin_of_a_script_that_claims_to_stop_before_renderin
         "execute": None,
         "match": None,
     }  # as claimed
-    partial["limitation"] = {"name": "PROJECTED_NAME_COLLISION"}  # stops the second
+    partial["limitation"] = {"name": "PATH_SEPARATOR_NAME"}  # stops the second
     report_path = write_report_cases(tmp_path, [partial])  # the report of that run
 
     statistic = update(cases_path, report_path, dry_run=False)  # rewrite the pin

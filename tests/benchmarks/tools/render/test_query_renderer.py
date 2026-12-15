@@ -128,8 +128,7 @@ CONFIGS = [
     ),  # path access, structured predicates under method calls
 ]
 # Queries on `movies` whose result is the same under SQL and FQL. A computed column
-# keeps its source column, and no query selects two columns that project to one
-# attribute name: both are limitations the transpiler catalogs.
+# keeps its source column: dropping it is a limitation the transpiler catalogs.
 MOVIES_QUERIES = [
     pytest.param(
         "SELECT t.title FROM title AS t WHERE t.production_year > 2000", id="filter"
@@ -260,7 +259,28 @@ MOVIES_QUERIES = [
     pytest.param(
         "SELECT t.title, t.title AS again FROM title AS t", id="copy"
     ),  # one column selected twice
-    pytest.param("SELECT t.title AS name FROM title AS t", id="rename"),  # an alias
+    pytest.param("SELECT t.title AS name FROM title AS t", id="named"),  # an alias
+    pytest.param(
+        "SELECT akt.title AS a, t.title AS b FROM aka_title AS akt, title AS t "
+        "WHERE akt.movie_id = t.id",
+        id="two-paths-with-one-last-segment",
+    ),  # both paths end in `title`, each is stored under its output name
+    pytest.param(
+        "SELECT akt.title, t.title AS b FROM aka_title AS akt, title AS t "
+        "WHERE akt.movie_id = t.id",
+        id="one-of-two-equal-last-segments-named",
+    ),  # only `t.title` needs a name
+    pytest.param(
+        "SELECT mc.movie_id, mc.company_id FROM movie_companies AS mc",
+        id="two-foreign-keys-projected",
+    ),  # both key values are read as `...id`, each stored under its column name
+    pytest.param(
+        "SELECT t.title AS self, t.id AS input_function FROM title AS t",
+        id="named-as-a-parameter-of-project",
+    ),  # `project` takes its own parameters by position only
+    pytest.param(
+        'SELECT t.title AS "movie title" FROM title AS t', id="named-with-a-space"
+    ),  # no Python keyword, so the name is passed in a mapping
     pytest.param(
         "SELECT mc.note, cn.name FROM movie_companies AS mc, company_name AS cn "
         "WHERE mc.company_id = cn.id",
@@ -523,17 +543,6 @@ REJECTED_QUERIES = [
         id="is-null-of-a-computed-value",
     ),  # FQL tests only whether an attribute is mapped
     pytest.param(
-        "SELECT akt.title AS a, t.title AS b FROM aka_title AS akt, title AS t "
-        "WHERE akt.movie_id = t.id",
-        Limitation.PROJECTED_NAME_COLLISION,
-        id="projected-name-collision",
-    ),  # both paths end in `title` before the rename
-    pytest.param(
-        "SELECT mc.movie_id, mc.company_id FROM movie_companies AS mc",
-        Limitation.PROJECTED_NAME_COLLISION,
-        id="two-foreign-keys-projected",
-    ),  # both key values are read as `...id` before the rename
-    pytest.param(
         "SELECT CASE t.production_year WHEN 1999 THEN 1 ELSE 0 END + COUNT(*) AS x "
         "FROM title AS t GROUP BY CASE t.production_year WHEN 1999 THEN 1 ELSE 0 END",
         Limitation.AGGREGATE_MIXED_WITH_COLUMN,
@@ -555,6 +564,11 @@ REJECTED_QUERIES = [
         Limitation.PATH_SEPARATOR_NAME,
         id="output-name-with-a-path-separator",
     ),  # FDM reads `__` as a path
+    pytest.param(
+        'SELECT t.title AS "a.b" FROM title AS t',
+        Limitation.PATH_SEPARATOR_NAME,
+        id="output-name-with-a-dot",
+    ),  # `project` reads `.` as a path, so it takes no such name
     pytest.param(
         "SELECT COUNT(*) + 1 AS c, COUNT(*) AS a__b FROM title AS t",
         Limitation.PATH_SEPARATOR_NAME,
@@ -885,10 +899,10 @@ def test_QueryRenderer_render_query_takes_no_result_of_an_operator_input(
     ("sql", "taken"),
     [
         pytest.param(
-            "SELECT t.title AS movie FROM title t",
-            "project(dbf.title,'title').result.rename(",
+            "SELECT t.title, t.title AS again FROM title t",
+            "project(dbf.title,'title').result.add_computed_per_value(",
             id="method-receiver",
-        ),  # an operator has no rename method
+        ),  # an operator has no add_computed_per_value method
         pytest.param(
             "SELECT t.title FROM title t WHERE EXISTS (SELECT * FROM aka_title at "
             "WHERE at.production_year = t.production_year)",
@@ -925,6 +939,48 @@ def test_QueryRenderer_render_query_takes_the_result_where_a_value_is_read(
     fql = fql_of(sql, movies.schema())  # the rendered query, in the default style
 
     assert taken in fql  # the result call where the value is read
+
+
+@pytest.mark.parametrize(
+    ("sql", "config", "expected"),
+    [
+        pytest.param(
+            "SELECT t.title AS name, t.id FROM title AS t",
+            Config(),
+            "project(dbf.title,name='title',id='id').result",
+            id="named-before-unnamed",
+        ),  # one output needs a keyword, so each is one, in SELECT order
+        pytest.param(
+            "SELECT akt.title AS a, t.title FROM aka_title AS akt, title AS t "
+            "WHERE akt.movie_id = t.id",
+            Config(),
+            "project(filter_values(dbf.aka_title, Exists('movie_id')),"
+            "a='title',title='movie_id.title').result",
+            id="path",
+        ),  # `title` alone would be stored under `title`, as the path already is
+        pytest.param(
+            'SELECT t.title AS "movie title", t.id AS key FROM title AS t',
+            Config(),
+            "project(dbf.title,**{'movie title': 'title'},key='id').result",
+            id="no-python-name",
+        ),  # a name that is no Python name goes into a mapping, at its place
+        pytest.param(
+            "SELECT t.title AS name FROM title AS t",
+            Config.from_settings(
+                {"call_chaining": "METHOD", "operator_naming": "SYMBOLS"}
+            ),
+            "dbf.title.π(name='title')",
+            id="method",
+        ),  # the method form takes the same keyword, and no rename follows
+    ],
+)
+def test_QueryRenderer_render_query_names_an_output_with_a_keyword_of_project(
+    sql, config, expected, movies
+):
+    """An output whose name is not its path's last segment is a keyword of `project`."""
+    fql = fql_of(sql, movies.schema(), config)  # the rendered query
+
+    assert fql == expected  # one projection, no rename
 
 
 @pytest.mark.parametrize("config", CONFIGS)

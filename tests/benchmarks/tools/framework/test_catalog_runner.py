@@ -36,11 +36,8 @@ from tests.benchmarks.tools.framework.report_writer import RecordedReport
 from tests.benchmarks.tools.testcases.case import Case
 
 _DEFINITION = forward_report_definition("Runner")  # the forward report shape
-# two outputs that read columns named `title`: the pipeline raises a limitation
-_COLLISION_SQL = (
-    "SELECT at.title AS aka, t.title AS movie "
-    "FROM title AS t, aka_title AS at WHERE at.movie_id = t.id"
-)
+# an output name FDM reads as a path, so FQL Rendering stops
+_PATH_NAME_SQL = 'SELECT t.title AS "a__b" FROM title AS t'
 # a NULL group: the FQL runs, and its rows differ from DuckDB's rows
 _NULL_GROUP_SQL = (
     "SELECT mc.note, COUNT(*) AS c FROM movie_companies AS mc GROUP BY mc.note"
@@ -61,10 +58,10 @@ def _datasets_without_tpch_extension() -> LiveDatasets:
 def test_run_case_fails_for_a_case_that_names_another_limitation_than_raised(
     datasets: LiveDatasets,
 ) -> None:
-    """The pipeline raises PROJECTED_NAME_COLLISION, so another label is wrong."""
+    """The pipeline raises PATH_SEPARATOR_NAME, so another label is wrong."""
     case = Case(
         "wrong_label",
-        _COLLISION_SQL,
+        _PATH_NAME_SQL,
         reaches=Stage.PARSE_IR,
         expected_limitation=Limitation.ALIASED_RELATION,
     )  # the right stage, the wrong limitation
@@ -82,7 +79,7 @@ def test_run_case_fails_for_a_case_that_stops_before_the_stage_it_claims(
     datasets: LiveDatasets,
 ) -> None:
     """A case that claims MATCH and stops at FQL Rendering breaks its contract."""
-    case = Case("stops", _COLLISION_SQL)  # reaches MATCH by default
+    case = Case("stops", _PATH_NAME_SQL)  # reaches MATCH by default
     report = RecordedReport(_DEFINITION)  # collects the report case
 
     with pytest.raises(AssertionError, match="RENDER should pass"):  # the first gap
@@ -111,16 +108,16 @@ def test_run_case_records_a_raised_limitation_as_checked(
     """The run compares a limitation the pipeline raises with the expected one."""
     case = Case(
         "raised",
-        _COLLISION_SQL,
+        _PATH_NAME_SQL,
         reaches=Stage.PARSE_IR,
-        expected_limitation=Limitation.PROJECTED_NAME_COLLISION,
+        expected_limitation=Limitation.PATH_SEPARATOR_NAME,
     )  # stops at FQL Rendering, for this limitation
     report = RecordedReport(_DEFINITION)  # collects the report case
 
     run_case(case, datasets, report)  # the raised limitation is the expected one
 
     limitation = report.cases[0].limitation  # as the report shows it
-    assert limitation.name == "PROJECTED_NAME_COLLISION"  # the expected limitation
+    assert limitation.name == "PATH_SEPARATOR_NAME"  # the expected limitation
     assert limitation.checked is True  # the run compared it
 
 

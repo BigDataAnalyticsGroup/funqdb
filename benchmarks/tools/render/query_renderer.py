@@ -24,6 +24,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from inspect import Parameter, signature
+from itertools import groupby
 from statistics import fmean
 from typing import Callable, Iterator
 
@@ -157,7 +158,6 @@ class QueryRenderer:
         # `project` cannot take
         if not query.is_ungrouped_aggregation:
             fql = self._render_project(query, fql)
-            fql = self._render_rename(query, fql)
 
         # last, as a copy reads its source lazily, under the source's final name
         fql = self._render_copies(query, fql)
@@ -319,6 +319,8 @@ class QueryRenderer:
     def _render_unprojected(self, query: Query) -> "_Relation":
         """`query` up to but excluding its SELECT list: what `_render_project`
         projects."""
+        self._reject_shared_aggregation_names(query)
+
         fql = self._render_from(query)
         fql = self._render_computed_columns(query, fql)
 
@@ -333,30 +335,52 @@ class QueryRenderer:
         fql = self._render_regroup(query, fql)
         return self._render_order_keys(query, fql)
 
+    @staticmethod
+    def _reject_shared_aggregation_names(query: Query) -> None:
+        """Raises if two attributes of the grouped or aggregated tuples of `query` share a name."""
+        names = []
+        for column in query.group_keys:
+            attribute = render_group_key_attribute(column, query.tree.is_joined)
+            names.append(attribute)
+        for column in query.aggregates.by_expression.values():
+            names.append(column.name)
+        for column in query.aggregate_computed_columns.by_expression.values():
+            names.append(column.name)
+        # an ungrouped aggregation is not projected: its copies join these tuples
+        if query.is_ungrouped_aggregation:
+            for copy in query.copy_sources:
+                names.append(copy.name)
+
+        for name in names:
+            if names.count(name) > 1:
+                raise UnsupportedSql(
+                    Limitation.ATTRIBUTE_NAME_COLLISION,
+                    f"Unsupported name {name!r}: two attributes of the grouped or "
+                    "aggregated tuples share it.",
+                )
+
     def _render_project(self, query: Query, fql: "_Relation") -> "_Relation":
-        """`fql` projected to the selected columns; `fql` itself for a star."""
+        """`fql` projected to the selected columns in SELECT order, each under its
+        output name: all as keywords once one needs one; `fql` itself for a star."""
         if not query.outputs:
             return fql
 
-        names = [
-            self._render_output_attribute(query, output.column)
-            for output in query.projected_outputs
-        ]
-        if len(set(names)) != len(names):
-            raise UnsupportedSql(
-                Limitation.PROJECTED_NAME_COLLISION,
-                f"Unsupported SELECT: the projected columns {names} would share an FQL "
-                "attribute name.",
-            )
-
-        paths = []
+        named_paths = {}
+        stored_names = []
         for output in query.projected_outputs:
             segments = group_aware_segments(
                 output.column, query, query.is_grouped, query.tree.is_joined
             )
             path = join_path(segments, PROJECTION_SEPARATOR)
-            paths.append(repr(path))
-        columns = ",".join(paths)
+            named_paths[output.name] = repr(path)
+            # FDM `project` stores a positional path under its last segment
+            stored_names.append(segments[-1])
+
+        arguments = list(named_paths.values())
+        output_names = list(named_paths)
+        if stored_names != output_names:
+            arguments = self._render_keyword_arguments(named_paths)
+        columns = ",".join(arguments)
 
         if self._config.call_chaining is CallChaining.METHOD:
             project_name = self._config.operator_naming.project_name
@@ -365,35 +389,6 @@ class QueryRenderer:
         return self._render_operator(
             f"{projections.project.__name__}({fql.operand},{columns})"
         )
-
-    def _render_rename(self, query: Query, fql: "_Relation") -> "_Relation":
-        """`fql` with each projected attribute renamed to its output name where the two differ."""
-        renames = {}
-        for output in query.projected_outputs:
-            attribute = self._render_output_attribute(query, output.column)
-            if attribute == output.name:
-                continue
-            self._reject_unreadable_name(output.name)
-            renames[attribute] = repr(output.name)
-        if not renames:
-            return fql
-
-        arguments = self._render_keyword_arguments(renames)
-        rename_name = self._config.operator_naming.rename_name
-        return _Value(f"{fql.value}.{rename_name}({','.join(arguments)})")
-
-    @staticmethod
-    def _reject_unreadable_name(name: str) -> None:
-        """Raises for an output name FDM would read as a path."""
-        # only `__`: a key containing `.` still reads back, so
-        # reject_unaddressable_name would reject too much
-        if FDM_LOOKUP_SEPARATOR in name:
-            raise UnsupportedSql(
-                Limitation.PATH_SEPARATOR_NAME,
-                f"Unsupported output name {name!r}: FDM reads "
-                f"{FDM_LOOKUP_SEPARATOR!r} inside a key as a path separator, so "
-                "the attribute could not be read.",
-            )
 
     @staticmethod
     def _render_output_attribute(query: Query, column: Column) -> str:
@@ -556,22 +551,18 @@ class QueryRenderer:
 
     @staticmethod
     def _render_keyword_arguments(arguments: dict[str, str]) -> list[str]:
-        """`arguments` as Python call arguments, collecting the names that cannot be
-        written as keywords into one trailing ``**{...}``."""
+        """`arguments` as Python call arguments in their order; each run of names
+        that cannot be written as keywords is one ``**{...}``."""
         for name in arguments:
             reject_unaddressable_name(name)
 
-        rendered = [
-            f"{name}={value}"
-            for name, value in arguments.items()
-            if is_python_name(name)
-        ]
+        rendered = []
+        for is_keyword_run, run in groupby(arguments.items(), _has_python_name):
+            if is_keyword_run:
+                rendered.extend(f"{name}={value}" for name, value in run)
+                continue
 
-        mapped = {
-            name: value for name, value in arguments.items() if not is_python_name(name)
-        }
-        if mapped:
-            entries = ", ".join(f"{name!r}: {value}" for name, value in mapped.items())
+            entries = ", ".join(f"{name!r}: {value}" for name, value in run)
             rendered.append(f"**{{{entries}}}")
 
         return rendered
@@ -601,7 +592,7 @@ class QueryRenderer:
 
         parameter = _nested_name(TUPLE_NAME, query.depth)
         for copy, source in query.copy_sources.items():
-            self._reject_unreadable_name(copy.name)
+            reject_unaddressable_name(copy.name)
             body = self.render_access(parameter, [source.name])
             fql = _Value(
                 f"{fql.value}.{function.__name__}({copy.name!r}, "
@@ -1074,6 +1065,12 @@ class _EnclosingTuple:
 
     value_base: ValueBase
     post_group: bool
+
+
+def _has_python_name(argument: tuple[str, str]) -> bool:
+    """Whether the name in `argument`, a (name, value) pair, can be a Python keyword argument."""
+    name, _ = argument
+    return is_python_name(name)
 
 
 def _reject_operator_parameter_name(name: str) -> None:
